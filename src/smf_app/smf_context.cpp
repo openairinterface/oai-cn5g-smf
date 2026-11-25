@@ -3345,16 +3345,31 @@ void smf_context::handle_pdu_session_modification_network_requested(
   Logger::smf_app().debug(
       "Prepare N1N2MessageTransfer message and send to AMF");
 
-  // TODO: handle encode N1, N2 failure
   // N1: PDU_SESSION_MODIFICATION_COMMAND
-  smf_n1::get_instance().create_n1_pdu_session_modification_command(
-      itti_msg->msg, n1_sm_msg, k5gsmCauseUnknown);
+  if (!smf_n1::get_instance().create_n1_pdu_session_modification_command(
+          itti_msg->msg, n1_sm_msg, k5gsmCauseUnknown) ||
+      n1_sm_msg.empty()) {
+    // The AMF can't deliver a transfer with an empty part, so don't send one
+    Logger::smf_app().error(
+        "Could not build the N1 PDU Session Modification Command for PDU "
+        "session %d, no N1N2MessageTransfer is sent",
+        itti_msg->msg.get_pdu_session_id());
+    return;
+  }
   conv::convert_string_2_hex(n1_sm_msg, n1_sm_msg_hex);
   itti_msg->msg.set_n1_sm_message(n1_sm_msg_hex);
 
   // N2: PDU Session Resource Modify Response Transfer
-  smf_n2::get_instance().create_n2_pdu_session_resource_modify_request_transfer(
-      itti_msg->msg, n2_sm_info_type_e::PDU_RES_MOD_REQ, n2_sm_info);
+  if (!smf_n2::get_instance()
+           .create_n2_pdu_session_resource_modify_request_transfer(
+               itti_msg->msg, n2_sm_info_type_e::PDU_RES_MOD_REQ, n2_sm_info) ||
+      n2_sm_info.empty()) {
+    Logger::smf_app().error(
+        "Could not build the N2 PDU Session Resource Modify Request Transfer "
+        "for PDU session %d, no N1N2MessageTransfer is sent",
+        itti_msg->msg.get_pdu_session_id());
+    return;
+  }
 
   conv::convert_string_2_hex(n2_sm_info, n2_sm_info_hex);
   itti_msg->msg.set_n2_sm_information(n2_sm_info_hex);
