@@ -2,6 +2,12 @@
 
 # RELEASE NOTES:
 
+## Pre-release
+
+* Fixes
+  - Encode the optional IEs of PDU Session Modification Command with their IEI
+  - Encode NAS IEs to their declared length (ENCODE_U8/U16/U32 macros)
+
 ## v2.2.1 -- April 2026
 
 * Build and CI fixes for RHEL 9 based environments
