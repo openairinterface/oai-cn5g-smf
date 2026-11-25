@@ -8,6 +8,7 @@
   - Encode the optional IEs of PDU Session Modification Command with their IEI
   - Encode NAS IEs to their declared length (ENCODE_U8/U16/U32 macros)
   - Do not send an N1N2MessageTransfer when the N1 or N2 message cannot be built
+  - Keep the DL tunnel when the PDU Session Resource Modify Response carries no DL NG-U UP TNL Information
 
 ## v2.2.1 -- April 2026
 
