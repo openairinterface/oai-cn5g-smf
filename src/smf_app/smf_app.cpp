@@ -284,6 +284,15 @@ void smf_app_task(void*) {
         }
         break;
 
+      case N11_SESSION_N1N2_MESSAGE_TRANSFER_FAILURE_NOTIFICATION:
+        if (itti_sbi_n1n2_message_transfer_failure_notification* m =
+                dynamic_cast<
+                    itti_sbi_n1n2_message_transfer_failure_notification*>(
+                    msg)) {
+          smf_app_inst->handle_itti_msg(std::ref(*m));
+        }
+        break;
+
       case N11_SESSION_CREATE_SM_CONTEXT_RESPONSE:
         if (itti_sbi_create_sm_context_response* m =
                 dynamic_cast<itti_sbi_create_sm_context_response*>(msg)) {
@@ -668,60 +677,11 @@ void smf_app::handle_itti_msg(
           m.response_code, m.cause.c_str());
       if ((m.response_code != http_status_code::OK) and
           (m.response_code != http_status_code::ACCEPTED)) {
-        // The AMF refused the N1N2 message transfer, so the UE will never be
-        // paged for this downlink packet. Resolve by SEID: the scid is never
-        // set on this path.
-        std::shared_ptr<smf_context> sc = {};
-        if (!seid_2_smf_context(m.seid, sc)) {
-          Logger::smf_app().warn(
-              "Paging: no SMF context for SEID " SEID_FMT
-              ", cannot clean up after the refused N1N2 message transfer",
-              m.seid);
-          return;
-        }
-        std::shared_ptr<smf_pdu_session> sp = {};
-        if (!sc->find_pdu_session_from_seid(m.seid, sp)) {
-          Logger::smf_app().warn(
-              "Paging: no PDU session for SEID " SEID_FMT
-              ", cannot clean up after the refused N1N2 message transfer",
-              m.seid);
-          return;
-        }
-
-        Logger::smf_app().warn(
-            "Paging: the AMF refused the N1N2 message transfer for "
-            "SEID " SEID_FMT " (response code %d, cause %s)",
-            m.seid, m.response_code, m.cause.c_str());
-
-        // Both the roll-back and the edge cleanup are gated on the stage,
-        // since both are only ours to do while this paging cycle still owns
-        // the session: a late refusal must not write DEACTIVATED over a
-        // session the downlink N4 modification has just brought up, nor over
-        // one an AN release has already torn down. The cleanup runs before
-        // end_paging(), because by then the paging procedure is unregistered
-        // yet its edges still carry live rule IDs and the harvested F-TEID;
-        // left set, the next wake-up re-Creates on them under the same F-TEID
-        // key, and the UPF stacks duplicate PDRs rather than replacing them,
-        // so the stale one wins for good. The IDs are not handed back to the
-        // generators, since the UPF may still hold the rules.
-        if (sp->get_paging_stage() == paging_stage_e::AWAITING_N2_SETUP_RSP) {
-          Logger::smf_app().warn(
-              "Paging: returning the user plane of SEID " SEID_FMT
-              " to DEACTIVATED",
-              m.seid);
-          sp->set_upCnx_state(upCnx_state_e::UPCNX_STATE_DEACTIVATED);
-          std::shared_ptr<upf_graph> graph =
-              sp->get_session_handler()->get_session_graph();
-          if (graph) {
-            for (const auto& e3 : graph->get_access_edges()) {  // N3 edges
-              if (e3->associated_edge) {
-                e3->associated_edge->clear_session();  // its N6 peer
-              }
-              e3->clear_session();
-            }
-          }
-        }
-        sp->end_paging(/* keep_armed = */ true);
+        // The AMF refused the transfer: the UE will not be paged
+        abandon_paging_n2_wait(
+            m.seid, m.trxn_id,
+            "N1N2 transfer refused (HTTP " + std::to_string(m.response_code) +
+                ", cause " + m.cause + ")");
       }
     } break;
 
@@ -730,6 +690,65 @@ void smf_app::handle_itti_msg(
           "Unknown procedure type %d", (int) m.procedure_type);
     }
   }
+}
+
+//------------------------------------------------------------------------------
+void smf_app::handle_itti_msg(
+    itti_sbi_n1n2_message_transfer_failure_notification& m) {
+  // Every cause means that the user plane will not come up
+  abandon_paging_n2_wait(
+      m.seid, m.trxn_id,
+      "N1N2 transfer failure notification (cause " + m.cause + ")");
+}
+
+//------------------------------------------------------------------------------
+bool smf_app::trigger_n1n2_failure_notification(
+    std::shared_ptr<itti_sbi_n1n2_message_transfer_failure_notification> msg) {
+  if (RETURNok != itti_inst->send_msg(msg)) {
+    Logger::smf_app().error(
+        "Could not send ITTI message %s to task TASK_SMF_APP",
+        msg->get_msg_name());
+    return false;
+  }
+  return true;
+}
+
+//------------------------------------------------------------------------------
+void smf_app::abandon_paging_n2_wait(
+    const seid_t& seid, uint64_t trxn_id, const std::string& reason) {
+  std::shared_ptr<smf_context> sc     = {};
+  std::shared_ptr<smf_pdu_session> sp = {};
+  if (!seid_2_smf_context(seid, sc) ||
+      !sc->find_pdu_session_from_seid(seid, sp)) {
+    Logger::smf_app().warn(
+        "Paging: no PDU session for SEID " SEID_FMT " (%s)", seid,
+        reason.c_str());
+    return;
+  }
+
+  // Ignore a failure that comes after the UE answered, after an AN release,
+  // or for an earlier paging cycle
+  if (!sp->try_abandon_paging_n2_wait(trxn_id)) {
+    Logger::smf_app().info(
+        "Paging: SEID " SEID_FMT " ignores %s", seid, reason.c_str());
+    return;
+  }
+  Logger::smf_app().warn(
+      "Paging: SEID " SEID_FMT " back to DEACTIVATED after %s", seid,
+      reason.c_str());
+
+  // Clear the uplink state of the edges so the next activation starts fresh.
+  // The rule IDs are not released: the UPF may still hold the rules.
+  std::shared_ptr<upf_graph> graph =
+      sp->get_session_handler()->get_session_graph();
+  if (graph) {
+    for (const auto& e3 : graph->get_access_edges()) {  // N3 edges
+      if (e3->associated_edge) e3->associated_edge->clear_session();  // N6
+      e3->clear_session();
+    }
+  }
+  // The paging rule stays on the UPF until the next activation removes it
+  sp->end_paging(/* keep_armed = */ true);
 }
 
 //------------------------------------------------------------------------------

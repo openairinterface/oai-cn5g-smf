@@ -2810,8 +2810,7 @@ session_network_triggered_service_request_procedure::handle_itti_msg(
   oai::utils::conv::convert_string_2_hex(n2_sm_info, n2_sm_info_hex);
   session_report_msg.set_n2_sm_information(n2_sm_info_hex);
 
-  // The JSON part. No n1MessageContainer and no n1n2FailureTxfNotifURI:
-  // there is no N1 message to carry and no failure notification route yet.
+  // The JSON part. No n1MessageContainer: there is no N1 message to carry.
   const qos_flow_context_updated& first_flow = *flows.begin();
   nlohmann::json json_data                   = {};
   json_data["pduSessionId"] = session_report_msg.get_pdu_session_id();
@@ -2836,6 +2835,10 @@ session_network_triggered_service_request_procedure::handle_itti_msg(
   // answers N1_N2_TRANSFER_INITIATED and pushes the N2 at a UE that has no
   // RAN context
   json_data["ppi"] = smf_cfg->smf()->get_paging().paging_policy_indicator();
+  // The AMF reports a failed page on this URI (TS 29.518 §5.2.2.3.2)
+  json_data["n1n2FailureTxfNotifURI"] =
+      oai::smf::api::smf_sbi_helper::get_n1n2_failure_notification_uri(
+          sps->seid, this->trxn_id);
   session_report_msg.set_json_data(json_data);
 
   // upCnxState and the paging stage move in one locked transition, and before
