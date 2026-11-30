@@ -54,7 +54,7 @@ Based on document **3GPP TS 23.501 v16.14.0 (Section 6.2.2)**.
 | 9      | Lawful intercept                                                    | :x:                |                                           |
 | 10     | Charging data collection and support of charging interfaces         | :x:                |                                           |
 | 11     | Termination of SM parts of NAS messages                             | :heavy_check_mark: |                                           |
-| 12     | Downlink Data Notification                                          | :heavy_check_mark: |                                           |
+| 12     | Downlink Data Notification                                          | :heavy_check_mark: | Paging: see note below                    |
 | 13     | Determine SSC mode of a session                                     | :heavy_check_mark: | Only support SSC mode 1                   |
 | 14     | Initiator of AN specific SM information, sent via AMF over N2 to AN | :heavy_check_mark: |                                           |
 | 15     | Support for Control Plane CIoT 5GS Optimisation                     | :x:                |                                           |
@@ -66,3 +66,8 @@ Based on document **3GPP TS 23.501 v16.14.0 (Section 6.2.2)**.
 | 21     | Support for interaction with external DN                            | :x:                |                                           |
 | 22     | Instructs UPF/NG-RAN to perform redundant transmission              | :x:                |                                           |
 |        | on N3/N9 interfaces                                                 |                    |                                           |
+
+**Note on ID 12**: basic handling acknowledges the UPF's Downlink Data Report.
+The network-triggered service request (paging of an idle UE, TS 23.502
+§4.2.3.3) is separate: it is disabled by default (`smf.paging.enable`) and
+currently limited to IPv4 sessions served by a single UPF.
