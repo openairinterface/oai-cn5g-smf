@@ -5,6 +5,7 @@
 #include <gtest/gtest.h>
 
 #include "3gpp_24.501.hpp"
+#include "PduSessionModificationCommand.hpp"
 #include "UPInterfaceType_anyOf.h"
 #include "session_handler.hpp"
 #include "smf_config_types.hpp"
@@ -200,4 +201,144 @@ TEST(SessionHandlerTest, UpdateQosRule_UnknownQfi_ReturnsNoFlow) {
   auto flow = handler->update_qos_rule(make_qos_rule(3, 7));
 
   EXPECT_EQ(flow.qfi.qfi, 0);
+}
+
+// =============================================================================
+// Release-only PDU Session Modification Command (TS 24.501 §8.3.9)
+// =============================================================================
+namespace {
+
+// DELETE QoS rule as build_release_flow() makes it, with the rule ID that the
+// QoS flow edge holds in a live session (the test graph has no edge).
+oai::nas::QosRule make_delete_rule(uint8_t rule_id, uint8_t qfi) {
+  oai::nas::QosRule rule = {};
+  rule.SetQosRuleId(rule_id);
+  rule.SetRuleOperationCode(
+      oai::nas::kQosRuleRuleOperationCodeDeleteExistingQosRule);
+  rule.SetNumberOfPacketFilters(0);
+  rule.SetQfi(qfi);
+  return rule;
+}
+
+// The command smf_n1 builds when a PCF update only removes a QoS flow:
+// 5GSM cause, Session-AMBR, the DELETE QoS rules (left out when empty) and the
+// DELETE QoS flow description.
+oai::nas::PduSessionModificationCommand make_release_only_command(
+    const std::vector<oai::nas::QosRule>& rule_list,
+    const oai::nas::QosFlowDescription& description) {
+  oai::nas::PduSessionModificationCommand cmd = {};
+  cmd.SetHeader(1, 0x30);
+
+  oai::nas::_5gsmCause cause = {};
+  cause.SetValue(111);  // Protocol error, unspecified
+  cmd.Set5gsmCause(cause);
+
+  oai::nas::SessionAmbr ambr = {};
+  ambr.SetUnitForDownlink(6);  // Mbps
+  ambr.SetSessionAmbrForDownlink(100);
+  ambr.SetUnitForUplink(6);
+  ambr.SetSessionAmbrForUplink(100);
+  cmd.SetSessionAmbr(ambr);
+
+  if (!rule_list.empty()) {
+    oai::nas::QosRules rules = {};
+    rules.Set(rule_list);
+    cmd.SetAuthorizedQosRules(rules);
+  }
+
+  oai::nas::QosFlowDescriptions descriptions = {};
+  descriptions.Set({description});
+  cmd.SetAuthorizedQosFlowDescriptions(descriptions);
+  return cmd;
+}
+
+// Encodes into a buffer of exactly GetLength(), as smf_n1 does, then decodes
+// it back as the UE would and checks the DELETE QoS flow description.
+void expect_encodes_and_decodes(oai::nas::PduSessionModificationCommand& cmd) {
+  const uint32_t length = cmd.GetLength();
+  std::vector<uint8_t> buf(length);
+  const int encoded = cmd.Encode(buf.data(), length);
+  ASSERT_EQ(encoded, (int) length);
+
+  oai::nas::PduSessionModificationCommand decoded = {};
+  ASSERT_EQ(decoded.Decode(buf.data(), encoded), encoded);
+
+  std::optional<oai::nas::SessionAmbr> ambr = {};
+  decoded.GetSessionAmbr(ambr);
+  EXPECT_TRUE(ambr.has_value());
+
+  std::optional<oai::nas::QosFlowDescriptions> descriptions = {};
+  decoded.GetAuthorizedQosFlowDescriptions(descriptions);
+  ASSERT_TRUE(descriptions.has_value());
+  std::vector<oai::nas::QosFlowDescription> list = {};
+  descriptions.value().Get(list);
+  ASSERT_EQ(list.size(), 1u);
+  EXPECT_EQ(list[0].GetQfi(), 4);
+  EXPECT_EQ(
+      list[0].GetOperationCode(),
+      oai::nas::
+          kQosFlowDescriptionRuleOperationCodeDeleteExistingQosFlowDescription);
+}
+
+}  // namespace
+
+TEST(SessionHandlerTest, ReleaseDescriptors_EncodeToTheirDeclaredLength) {
+  auto handler = make_session_handler();
+  pfcp::qfi_t qfi;
+  qfi.qfi = 4;
+  handler->mark_qfi_for_release(qfi);
+  const auto released = handler->get_qos_flows_to_be_released().at(0);
+
+  // GetLength() sizes the N1 buffer, so each IE must encode to exactly the
+  // length it declares, or the message encode runs out of buffer.
+  uint8_t buf[256]         = {};
+  const auto rule          = make_delete_rule(2, 4);
+  oai::nas::QosRules rules = {};
+  rules.Set({rule});
+  EXPECT_EQ(rule.Encode(buf, sizeof(buf)), rule.GetIeLength());
+  EXPECT_EQ(rules.Encode(buf, sizeof(buf)), (int) rules.GetIeLength());
+
+  const auto description = released.get_qos_flow_descriptions();
+  oai::nas::QosFlowDescriptions descriptions = {};
+  descriptions.Set({description});
+  EXPECT_EQ(description.Encode(buf, sizeof(buf)), description.GetLength());
+  EXPECT_EQ(
+      descriptions.Encode(buf, sizeof(buf)), (int) descriptions.GetIeLength());
+}
+
+TEST(SessionHandlerTest, ReleaseOnlyModificationCommand_EncodesAndDecodes) {
+  auto handler = make_session_handler();
+  pfcp::qfi_t qfi;
+  qfi.qfi = 4;
+  handler->mark_qfi_for_release(qfi);
+  const auto released = handler->get_qos_flows_to_be_released().at(0);
+
+  auto cmd = make_release_only_command(
+      {make_delete_rule(2, 4)}, released.get_qos_flow_descriptions());
+  expect_encodes_and_decodes(cmd);
+
+  // The optional QoS rules IE carries its IEI, so the UE finds the rule
+  oai::nas::PduSessionModificationCommand decoded = {};
+  std::vector<uint8_t> buf(cmd.GetLength());
+  decoded.Decode(buf.data(), cmd.Encode(buf.data(), buf.size()));
+  std::optional<oai::nas::QosRules> rules = {};
+  decoded.GetAuthorizedQosRules(rules);
+  EXPECT_TRUE(rules.has_value());
+}
+
+TEST(
+    SessionHandlerTest,
+    ReleaseOnlyModificationCommand_WithoutQosRules_EncodesAndDecodes) {
+  // No QoS flow edge, so mark_qfi_for_release() has no rule ID and stashes
+  // no DELETE QoS rule: the command must still be valid without that IE.
+  auto handler = make_session_handler();
+  pfcp::qfi_t qfi;
+  qfi.qfi = 4;
+  handler->mark_qfi_for_release(qfi);
+  const auto released = handler->get_qos_flows_to_be_released().at(0);
+  ASSERT_TRUE(released.qos_rules.empty());
+
+  auto cmd =
+      make_release_only_command({}, released.get_qos_flow_descriptions());
+  expect_encodes_and_decodes(cmd);
 }
