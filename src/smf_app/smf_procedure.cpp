@@ -2878,3 +2878,87 @@ session_network_triggered_service_request_procedure::handle_itti_msg(
   // procedure and decrement the N4 in-flight count
   return smf_procedure_code::OK;
 }
+
+//------------------------------------------------------------------------------
+smf_procedure_code session_paging_rearm_procedure::run() {
+  std::shared_ptr<upf_graph> graph =
+      sps->get_session_handler()->get_session_graph();
+  sps->get_session_handler()->get_paging_rule_ids(m_old_pdr_id, m_old_far_id);
+  if (!graph || !sps->ipv4 || m_old_pdr_id.rule_id == 0 ||
+      m_old_far_id.far_id == 0) {
+    return smf_procedure_code::ERROR;
+  }
+
+  // The N6 edges give the UPF, the precedence and the network instance, as on
+  // AN release
+  std::vector<std::shared_ptr<qos_upf_edge>> dl_edges = {};
+  std::vector<std::shared_ptr<qos_upf_edge>> ul_edges = {};
+  std::shared_ptr<pfcp_association> upf               = {};
+  graph->start_asynch_dfs_procedure(false);
+  if (get_next_upf(dl_edges, ul_edges, upf) != smf_procedure_code::CONTINUE ||
+      ul_edges.empty()) {
+    return smf_procedure_code::ERROR;
+  }
+
+  m_new_far_id = sps->get_session_handler()->generate_far_id();
+  m_new_pdr_id = sps->get_session_handler()->generate_pdr_id();
+  if (m_new_far_id.far_id == 0 || m_new_pdr_id.rule_id == 0) {
+    sps->get_session_handler()->release_pdr_id(m_new_pdr_id);
+    sps->get_session_handler()->release_far_id(m_new_far_id);
+    return smf_procedure_code::ERROR;
+  }
+
+  auto n4_triggered = std::make_shared<itti_n4_session_modification_request>(
+      TASK_SMF_APP, TASK_SMF_N4);
+  n4_triggered->seid    = sps->up_fseid.seid;
+  n4_triggered->trxn_id = this->trxn_id;
+  n4_triggered->r_endpoint =
+      endpoint(upf->node_id.u1.ipv4_address, pfcp::default_port);
+
+  // The UPF applies the Removes before the Creates
+  pfcp::remove_pdr remove_pdr = {};
+  remove_pdr.set(m_old_pdr_id);
+  n4_triggered->pfcp_ies.set(remove_pdr);
+  pfcp::remove_far remove_far = {};
+  remove_far.set(m_old_far_id);
+  n4_triggered->pfcp_ies.set(remove_far);
+  n4_triggered->pfcp_ies.set(paging::make_paging_create_far(m_new_far_id));
+  n4_triggered->pfcp_ies.set(paging::make_paging_create_pdr(
+      m_new_pdr_id, m_new_far_id, ul_edges[0]->precedence, sps->ipv4_address,
+      ul_edges[0]->nw_instance));
+
+  Logger::smf_app().info(
+      "Paging: replacing the paging rule of SEID " SEID_FMT
+      " (PDR %u / FAR %u -> PDR %u / FAR %u)",
+      sps->seid, m_old_pdr_id.rule_id, m_old_far_id.far_id,
+      m_new_pdr_id.rule_id, m_new_far_id.far_id);
+  if (RETURNok != itti_inst->send_msg(n4_triggered)) {
+    sps->get_session_handler()->release_pdr_id(m_new_pdr_id);
+    sps->get_session_handler()->release_far_id(m_new_far_id);
+    return smf_procedure_code::ERROR;
+  }
+  return smf_procedure_code::CONTINUE;
+}
+
+//------------------------------------------------------------------------------
+smf_procedure_code session_paging_rearm_procedure::handle_itti_msg(
+    itti_n4_session_modification_response& resp,
+    std::shared_ptr<smf::smf_context> sc) {
+  pfcp::cause_t cause = {};
+  resp.pfcp_ies.get(cause);
+  if (cause.cause_value != CAUSE_VALUE_REQUEST_ACCEPTED) {
+    // The new IDs are not released: the UPF may hold some of the rules
+    Logger::smf_app().error(
+        "Paging: the UPF refused to replace the paging rule of SEID " SEID_FMT
+        " (cause %d); the session may not page again until it is released",
+        sps->seid, cause.cause_value);
+    return smf_procedure_code::OK;
+  }
+  sps->get_session_handler()->release_pdr_id(m_old_pdr_id);
+  sps->get_session_handler()->release_far_id(m_old_far_id);
+  sps->get_session_handler()->set_paging_rule_ids(m_new_pdr_id, m_new_far_id);
+  Logger::smf_app().info(
+      "Paging: SEID " SEID_FMT " re-armed (PDR %u / FAR %u)", sps->seid,
+      m_new_pdr_id.rule_id, m_new_far_id.far_id);
+  return smf_procedure_code::OK;
+}

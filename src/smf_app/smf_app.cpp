@@ -747,8 +747,18 @@ void smf_app::abandon_paging_n2_wait(
       e3->clear_session();
     }
   }
-  // The paging rule stays on the UPF until the next activation removes it
   sp->end_paging(/* keep_armed = */ true);
+
+  // The paging rule has already reported, so replace it to let the next
+  // downlink packet page again
+  auto proc = std::make_shared<session_paging_rearm_procedure>(sp);
+  std::shared_ptr<smf_procedure> sproc = proc;
+  sc->insert_procedure(sproc);
+  if (proc->run() != smf_procedure_code::CONTINUE) {
+    Logger::smf_app().error(
+        "Paging: could not replace the paging rule of SEID " SEID_FMT, seid);
+    sc->remove_procedure(sproc.get());
+  }
 }
 
 //------------------------------------------------------------------------------

@@ -464,6 +464,38 @@ class session_network_triggered_service_request_procedure
   std::shared_ptr<itti_n4_session_modification_request> m_n4_triggered;
 };
 
+//------------------------------------------------------------------------------
+/*
+ * Replaces the paging rule after a failed page: the old rule has already
+ * reported, so one N4 modification removes it and creates a fresh one that
+ * reports the next downlink packet.
+ */
+class session_paging_rearm_procedure : public smf_session_procedure {
+ public:
+  explicit session_paging_rearm_procedure(std::shared_ptr<smf_pdu_session>& ps)
+      : smf_session_procedure(ps) {}
+
+  /*
+   * Send the N4 modification. The caller registers this procedure first.
+   * @return CONTINUE when sent, ERROR otherwise
+   */
+  smf_procedure_code run();
+
+  /*
+   * Store the new paging rule IDs if the UPF accepted the modification
+   * @return OK, always
+   */
+  smf_procedure_code handle_itti_msg(
+      itti_n4_session_modification_response& resp,
+      std::shared_ptr<oai::app::smf::smf_context> sc) override;
+
+ private:
+  pfcp::pdr_id_t m_old_pdr_id{};
+  pfcp::far_id_t m_old_far_id{};
+  pfcp::pdr_id_t m_new_pdr_id{};
+  pfcp::far_id_t m_new_far_id{};
+};
+
 }  // namespace oai::app::smf
 #include "../smf_app/smf_context.hpp"
 
