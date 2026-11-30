@@ -10,6 +10,7 @@
   - Do not send an N1N2MessageTransfer when the N1 or N2 message cannot be built
   - Keep the DL tunnel when the PDU Session Resource Modify Response carries no DL NG-U UP TNL Information
   - Decode the QoS flow description operation code and the QoS rule precedence/QFI in NAS
+  - Leave out the Authorized QoS rules IE of PDU Session Modification Command when there is no rule
 
 ## v2.2.1 -- April 2026
 
