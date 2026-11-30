@@ -365,6 +365,31 @@ class smf_app {
   void handle_itti_msg(itti_sbi_n1n2_message_transfer_response_status& snm);
 
   /*
+   * Handle ITTI message from N11 (N1N2 transfer failure notification)
+   * @param [itti_sbi_n1n2_message_transfer_failure_notification&] m
+   * @return void
+   */
+  void handle_itti_msg(itti_sbi_n1n2_message_transfer_failure_notification& m);
+
+  /*
+   * Queue an N1N2 transfer failure notification to TASK_SMF_APP
+   * @param [std::shared_ptr<...>] msg: the notification
+   * @return bool: true if queued
+   */
+  bool trigger_n1n2_failure_notification(
+      std::shared_ptr<itti_sbi_n1n2_message_transfer_failure_notification> msg);
+
+  /*
+   * Return a paged session whose N1N2 transfer failed to a pageable state
+   * @param [const seid_t&] seid: SMF-local SEID of the PDU session
+   * @param [uint64_t] trxn_id: transaction ID of the failed paging cycle
+   * @param [const std::string&] reason: for the logs
+   * @return void
+   */
+  void abandon_paging_n2_wait(
+      const seid_t& seid, uint64_t trxn_id, const std::string& reason);
+
+  /*
    * Handle ITTI message from N11 (NFRegiser Response)
    * @param [itti_sbi_register_nf_instance_response&] r
    * @return void

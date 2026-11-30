@@ -220,6 +220,15 @@ class smf_pdu_session : public std::enable_shared_from_this<smf_pdu_session> {
   void end_paging(bool keep_armed);
 
   /*
+   * If the session waits for the N2 setup response of paging cycle trxn_id,
+   * sets it DEACTIVATED and IDLE. paging_in_flight stays set until the caller
+   * calls end_paging().
+   * @param [uint64_t] trxn_id: transaction ID of the failed paging cycle
+   * @return bool: true if the caller must finish the clean-up
+   */
+  bool try_abandon_paging_n2_wait(uint64_t trxn_id);
+
+  /*
    * Get the stage of the paging procedure
    * @param void
    * @return paging_stage_e: current stage

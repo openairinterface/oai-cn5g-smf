@@ -462,6 +462,29 @@ void smf_pdu_session::end_paging(bool keep_armed) {
 }
 
 //------------------------------------------------------------------------------
+bool smf_pdu_session::try_abandon_paging_n2_wait(uint64_t trxn_id) {
+  // Compare-and-set: try_begin_activation() runs on the HTTP/2 thread
+  std::unique_lock lock(m_pdu_session_mutex);
+  const paging_stage_e stage_before = paging_stage;
+  if (paging_stage != paging_stage_e::AWAITING_N2_SETUP_RSP ||
+      paging_trxn_id != trxn_id) {
+    log_paging_decision(
+        seid, "try_abandon_paging_n2_wait", false, stage_before, paging_stage,
+        upCnx_state, paging_armed, n4_procedures_in_flight != 0,
+        n4_procedures_in_flight);
+    return false;
+  }
+  upCnx_state  = upCnx_state_e::UPCNX_STATE_DEACTIVATED;
+  paging_stage = paging_stage_e::IDLE;
+  // paging_in_flight stays set: no new page while the caller clears the edges
+  log_paging_decision(
+      seid, "try_abandon_paging_n2_wait", true, stage_before, paging_stage,
+      upCnx_state, paging_armed, n4_procedures_in_flight != 0,
+      n4_procedures_in_flight);
+  return true;
+}
+
+//------------------------------------------------------------------------------
 paging_stage_e smf_pdu_session::get_paging_stage() const {
   std::shared_lock lock(m_pdu_session_mutex);
   return paging_stage;
