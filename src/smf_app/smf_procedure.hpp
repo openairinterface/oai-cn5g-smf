@@ -97,6 +97,13 @@ class smf_session_procedure : public smf_procedure {
 
   pfcp::create_urr pfcp_create_urr(const std::shared_ptr<qos_upf_edge>& edge);
 
+  /**
+   * @brief The session URR every PDR of this UPF links (TS 29.244 §5.2.2)
+   * @return the URR ID, or 0 when usage reporting created none
+   */
+  pfcp::urr_id_t session_urr_id(
+      const std::shared_ptr<qos_upf_edge>& edge) const;
+
   static pfcp::remove_pdr pfcp_remove_pdr(
       const std::shared_ptr<qos_upf_edge>& edge);
 
