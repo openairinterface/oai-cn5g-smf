@@ -38,6 +38,10 @@ class smf_sbi_helper : public sbi_helper {
     return sbi_helper::SmfCallbackBase + smf_cfg->sbi_api_version;
   }
 
+  // {SmfCallbackBase}/{seid}/n1n2-failure-notify/{trxn_id}
+  static inline const std::string SmfCallbackN1N2FailureNotify =
+      "n1n2-failure-notify";
+
   static std::string UdmUeCmBase() {
     return sbi_helper::UdmUeCmBase + smf_cfg->sbi_api_version;
   }
@@ -47,6 +51,14 @@ class smf_sbi_helper : public sbi_helper {
 
   static std::string get_amf_comm_ue_context_n1_n2_message_base_uri(
       const std::string& supi);
+  /*
+   * Builds the n1n2FailureTxfNotifURI of a paging N1N2 message transfer
+   * @param [uint64_t] seid: SMF-local SEID of the PDU session
+   * @param [uint64_t] trxn_id: transaction ID of the paging procedure
+   * @return the callback URI
+   */
+  static std::string get_n1n2_failure_notification_uri(
+      uint64_t seid, uint64_t trxn_id);
   static std::string get_udm_sdm_sm_data_uri(const std::string& supi);
   static std::string get_udm_sdm_subscriptions_uri(const std::string& supi);
   static std::string get_udm_uecm_smf_registration_pdu_session_uri(
