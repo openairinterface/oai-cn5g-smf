@@ -5134,6 +5134,10 @@ void smf_context::send_pdu_session_update_response(
         json_data["upCnxState"]  = "ACTIVATED";
         resp->res.set_json_data(json_data);
         resp->res.set_http_code(http_status_code::OK);
+
+        // The AMF is told ACTIVATED, so keep the same state here: a later
+        // UE-requested release sends the N2 release only when ACTIVATED.
+        sps->set_upCnx_state(upCnx_state_e::UPCNX_STATE_ACTIVATED);
       } break;
 
         // PDU Session Modification UE-initiated (Step 2)
