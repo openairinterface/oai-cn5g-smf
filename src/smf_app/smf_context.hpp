@@ -229,6 +229,15 @@ class smf_pdu_session : public std::enable_shared_from_this<smf_pdu_session> {
   bool try_abandon_paging_n2_wait(uint64_t trxn_id);
 
   /*
+   * If the session is ACTIVATING outside any paging cycle (stage IDLE, so a
+   * UE-triggered service request), sets it back to DEACTIVATED. Used when the
+   * NG-RAN fails the setup of the user plane.
+   * @param void
+   * @return bool: true if the transition was taken
+   */
+  bool try_abandon_service_request_activation();
+
+  /*
    * Get the stage of the paging procedure
    * @param void
    * @return paging_stage_e: current stage
