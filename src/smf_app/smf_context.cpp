@@ -287,6 +287,13 @@ void log_paging_decision(
       upCnx_state_e2str.at(static_cast<int>(up_state)).c_str(), armed, n4_busy,
       n4_in_flight);
 }
+
+//------------------------------------------------------------------------------
+// Called without m_pdu_session_mutex held: the ITTI timer list has its own
+// lock
+void remove_paging_n2_wait_timer(timer_id_t timer_id) {
+  if (timer_id != ITTI_INVALID_TIMER_ID) itti_inst->timer_remove(timer_id);
+}
 }  // namespace
 
 //------------------------------------------------------------------------------
@@ -447,6 +454,11 @@ bool smf_pdu_session::try_begin_activation(bool& n4_busy) {
   log_paging_decision(
       seid, "try_begin_activation", true, stage_before, paging_stage,
       upCnx_state, paging_armed, n4_busy, n4_procedures_in_flight);
+  // The N2 response has come: the page no longer needs its guard timer
+  const timer_id_t guard =
+      std::exchange(paging_n2_wait_timer, ITTI_INVALID_TIMER_ID);
+  lock.unlock();
+  remove_paging_n2_wait_timer(guard);
   return true;
 }
 
@@ -459,6 +471,10 @@ void smf_pdu_session::end_paging(bool keep_armed) {
   paging_stage     = paging_stage_e::IDLE;
   paging_trxn_id   = 0;
   if (!keep_armed) paging_armed = false;
+  const timer_id_t guard =
+      std::exchange(paging_n2_wait_timer, ITTI_INVALID_TIMER_ID);
+  lock.unlock();
+  remove_paging_n2_wait_timer(guard);
 }
 
 //------------------------------------------------------------------------------
@@ -481,6 +497,10 @@ bool smf_pdu_session::try_abandon_paging_n2_wait(uint64_t trxn_id) {
       seid, "try_abandon_paging_n2_wait", true, stage_before, paging_stage,
       upCnx_state, paging_armed, n4_procedures_in_flight != 0,
       n4_procedures_in_flight);
+  const timer_id_t guard =
+      std::exchange(paging_n2_wait_timer, ITTI_INVALID_TIMER_ID);
+  lock.unlock();
+  remove_paging_n2_wait_timer(guard);
   return true;
 }
 
@@ -528,6 +548,33 @@ void smf_pdu_session::set_paging_armed(bool armed) {
 void smf_pdu_session::set_paging_trxn_id(uint64_t trxn_id) {
   std::unique_lock lock(m_pdu_session_mutex);
   paging_trxn_id = trxn_id;
+}
+
+//------------------------------------------------------------------------------
+bool smf_pdu_session::set_paging_n2_wait_timer(
+    timer_id_t timer_id, uint64_t trxn_id) {
+  std::unique_lock lock(m_pdu_session_mutex);
+  // The N2 response, or a failure, may already have closed this stage
+  if (paging_stage != paging_stage_e::AWAITING_N2_SETUP_RSP ||
+      paging_trxn_id != trxn_id) {
+    return false;
+  }
+  const timer_id_t previous = std::exchange(paging_n2_wait_timer, timer_id);
+  lock.unlock();
+  remove_paging_n2_wait_timer(previous);
+  return true;
+}
+
+//------------------------------------------------------------------------------
+bool smf_pdu_session::take_paging_n2_wait_timer(
+    timer_id_t timer_id, uint64_t& trxn_id) {
+  std::unique_lock lock(m_pdu_session_mutex);
+  if (timer_id == ITTI_INVALID_TIMER_ID || paging_n2_wait_timer != timer_id) {
+    return false;
+  }
+  paging_n2_wait_timer = ITTI_INVALID_TIMER_ID;
+  trxn_id              = paging_trxn_id;
+  return true;
 }
 
 //------------------------------------------------------------------------------
