@@ -2874,6 +2874,22 @@ session_network_triggered_service_request_procedure::handle_itti_msg(
     return abandon_page();
   }
 
+  // Bound the wait for the N2 response: an AMF that cannot reach the UE need
+  // not send the N1N2 transfer failure notification, and nothing else would
+  // take the session out of ACTIVATING. Armed after the POST is queued; if the
+  // response or a failure has already closed the stage, the timer is dropped.
+  const timer_id_t guard = itti_inst->timer_setup(
+      PAGING_N2_WAIT_GUARD_SECONDS, 0, TASK_SMF_APP,
+      TASK_SMF_APP_TIMEOUT_PAGING_N2_WAIT, sps->seid);
+  if (guard == ITTI_INVALID_TIMER_ID) {
+    Logger::smf_app().error(
+        "Paging: could not arm the N2 response guard timer of SEID " SEID_FMT
+        "; only an N1N2 transfer failure notification can end this page",
+        sps->seid);
+  } else if (!sps->set_paging_n2_wait_timer(guard, this->trxn_id)) {
+    itti_inst->timer_remove(guard);
+  }
+
   // Never CONTINUE: only OK or ERROR makes the dispatcher unregister this
   // procedure and decrement the N4 in-flight count
   return smf_procedure_code::OK;

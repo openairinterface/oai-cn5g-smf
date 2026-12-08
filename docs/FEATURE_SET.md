@@ -70,4 +70,8 @@ Based on document **3GPP TS 23.501 v16.14.0 (Section 6.2.2)**.
 **Note on ID 12**: basic handling acknowledges the UPF's Downlink Data Report.
 The network-triggered service request (paging of an idle UE, TS 23.502
 §4.2.3.3) is separate: it is disabled by default (`smf.paging.enable`) and
-currently limited to IPv4 sessions served by a single UPF.
+currently limited to IPv4 sessions served by a single UPF. A page that fails
+(the AMF refuses the N1N2 message transfer, sends an N1N2 transfer failure
+notification, the NG-RAN fails the PDU session resource setup, or no setup
+response arrives within 30 seconds) puts the session back to DEACTIVATED and
+re-arms paging for the next downlink packet.

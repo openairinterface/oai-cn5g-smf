@@ -71,6 +71,7 @@ class smf_pdu_session : public std::enable_shared_from_this<smf_pdu_session> {
     paging_armed                               = false;
     paging_stage                               = paging_stage_e::IDLE;
     paging_trxn_id                             = 0;
+    paging_n2_wait_timer                       = ITTI_INVALID_TIMER_ID;
   }
 
   void clear() {
@@ -104,6 +105,7 @@ class smf_pdu_session : public std::enable_shared_from_this<smf_pdu_session> {
     paging_armed                = false;
     paging_stage                = paging_stage_e::IDLE;
     paging_trxn_id              = 0;
+    paging_n2_wait_timer        = ITTI_INVALID_TIMER_ID;
   }
 
   smf_pdu_session(smf_pdu_session& b) = delete;
@@ -271,6 +273,26 @@ class smf_pdu_session : public std::enable_shared_from_this<smf_pdu_session> {
    * @return uint64_t: transaction ID
    */
   uint64_t get_paging_trxn_id() const;
+
+  /*
+   * Stores the guard timer of the page that waits for its N2 response
+   * (PAGING_N2_WAIT_GUARD_SECONDS), if paging cycle trxn_id still does. The
+   * timer is removed when the cycle leaves AWAITING_N2_SETUP_RSP.
+   * @param [timer_id_t] timer_id: the armed timer
+   * @param [uint64_t] trxn_id: transaction ID of the paging cycle
+   * @return bool: false if the cycle has already moved on; the caller then
+   * removes the timer
+   */
+  bool set_paging_n2_wait_timer(timer_id_t timer_id, uint64_t trxn_id);
+
+  /*
+   * Claims an expired guard timer: if timer_id is the one stored, clears it
+   * and returns the transaction ID of the paging cycle it guards.
+   * @param [timer_id_t] timer_id: the expired timer
+   * @param [uint64_t&] trxn_id: out, transaction ID of the guarded cycle
+   * @return bool: true if timer_id was the current guard timer
+   */
+  bool take_paging_n2_wait_timer(timer_id_t timer_id, uint64_t& trxn_id);
 
   /*
    * Set HOState of a PDU Session
@@ -454,6 +476,9 @@ class smf_pdu_session : public std::enable_shared_from_this<smf_pdu_session> {
   bool paging_armed;      // the paging PDR and FAR are live on the UPF
   paging_stage_e paging_stage;
   uint64_t paging_trxn_id;
+  // Guard timer of the AWAITING_N2_SETUP_RSP stage, ITTI_INVALID_TIMER_ID when
+  // none is armed
+  timer_id_t paging_n2_wait_timer;
   ho_state_e ho_state;
   timer_id_t timer_T3590;
   timer_id_t timer_T3591;

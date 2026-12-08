@@ -36,6 +36,7 @@ namespace oai::app::smf {
 #define TASK_SMF_APP_TIMEOUT_NRF_DEREGISTRATION (5)
 #define TASK_SMF_APP_TIMEOUT_NRF_REGISTRATION (6)
 #define TASK_SMF_APP_TIMEOUT_NRF_NF_SUBSCRIBE_NOTIFY (7)
+#define TASK_SMF_APP_TIMEOUT_PAGING_N2_WAIT (8)
 
 // Table 10.3.2 @3GPP TS 24.501 V16.1.0 (2019-06)
 #define T3591_TIMER_VALUE_SEC 16
@@ -752,6 +753,16 @@ class smf_app {
    * @return void
    */
   void timer_t3592_timeout(timer_id_t timer_id, scid_t scid);
+
+  /*
+   * will be executed when the guard timer of a page expires
+   * (PAGING_N2_WAIT_GUARD_SECONDS): rolls the session back to DEACTIVATED if
+   * the page still waits for its N2 response
+   * @param [timer_id_t] timer_id
+   * @param [uint64_t] seid: SMF-local SEID of the PDU session
+   * @return void
+   */
+  void timer_paging_n2_wait_timeout(timer_id_t timer_id, uint64_t seid);
 
   /*
    * will be executed when NRF Heartbeat timer expires

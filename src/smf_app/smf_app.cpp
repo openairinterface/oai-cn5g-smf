@@ -374,6 +374,10 @@ void smf_app_task(void*) {
               smf_app_inst->timer_nrf_subscribe_notify(
                   to->timer_id, to->arg2_user);
               break;
+            case TASK_SMF_APP_TIMEOUT_PAGING_N2_WAIT:
+              smf_app_inst->timer_paging_n2_wait_timeout(
+                  to->timer_id, to->arg2_user);
+              break;
             default:;
           }
         }
@@ -760,6 +764,37 @@ bool smf_app::abandon_paging_n2_wait(
     sc->remove_procedure(sproc.get());
   }
   return true;
+}
+
+//------------------------------------------------------------------------------
+void smf_app::timer_paging_n2_wait_timeout(timer_id_t timer_id, uint64_t seid) {
+  std::shared_ptr<smf_context> sc     = {};
+  std::shared_ptr<smf_pdu_session> sp = {};
+  if (!seid_2_smf_context(seid, sc) ||
+      !sc->find_pdu_session_from_seid(seid, sp)) {
+    Logger::smf_app().debug(
+        "Paging: guard timer %u expired for SEID " SEID_FMT
+        ", which no longer exists",
+        timer_id, seid);
+    return;
+  }
+
+  // A timer removed while its expiry was already queued, or one of an
+  // earlier cycle, is not the current guard and must not touch this one
+  uint64_t trxn_id = 0;
+  if (!sp->take_paging_n2_wait_timer(timer_id, trxn_id)) {
+    Logger::smf_app().debug(
+        "Paging: ignoring stale guard timer %u of SEID " SEID_FMT, timer_id,
+        seid);
+    return;
+  }
+
+  // The AMF accepted the N1N2 message transfer but neither the N2 response
+  // nor an N1N2 transfer failure notification has come
+  abandon_paging_n2_wait(
+      seid, trxn_id,
+      "no N2 response " + std::to_string(PAGING_N2_WAIT_GUARD_SECONDS) +
+          " s after the N1N2 message transfer");
 }
 
 //------------------------------------------------------------------------------

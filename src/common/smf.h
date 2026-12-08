@@ -90,6 +90,14 @@ static const std::vector<std::string> paging_stage_e2str = {
 // stale.
 static constexpr uint16_t PAGING_STALE_SECONDS = 30;
 
+// Guard timer of a page, armed when the N1N2 message transfer is sent. If no
+// PDU Session Resource Setup Response has been accepted when it expires, the
+// session is set back to DEACTIVATED and the paging rule re-armed. It covers
+// an AMF that accepts the transfer but never reports that the UE could not be
+// reached (no N1N2 transfer failure notification). Longer than the time an AMF
+// takes to page the UE and set up the user plane once it answers.
+static constexpr uint32_t PAGING_N2_WAIT_GUARD_SECONDS = 30;
+
 // for N1N2
 #define BUF_LEN 2046
 
