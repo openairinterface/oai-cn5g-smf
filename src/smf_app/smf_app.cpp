@@ -714,7 +714,7 @@ bool smf_app::trigger_n1n2_failure_notification(
 }
 
 //------------------------------------------------------------------------------
-void smf_app::abandon_paging_n2_wait(
+bool smf_app::abandon_paging_n2_wait(
     const seid_t& seid, uint64_t trxn_id, const std::string& reason) {
   std::shared_ptr<smf_context> sc     = {};
   std::shared_ptr<smf_pdu_session> sp = {};
@@ -723,7 +723,7 @@ void smf_app::abandon_paging_n2_wait(
     Logger::smf_app().warn(
         "Paging: no PDU session for SEID " SEID_FMT " (%s)", seid,
         reason.c_str());
-    return;
+    return false;
   }
 
   // Ignore a failure that comes after the UE answered, after an AN release,
@@ -731,7 +731,7 @@ void smf_app::abandon_paging_n2_wait(
   if (!sp->try_abandon_paging_n2_wait(trxn_id)) {
     Logger::smf_app().info(
         "Paging: SEID " SEID_FMT " ignores %s", seid, reason.c_str());
-    return;
+    return false;
   }
   Logger::smf_app().warn(
       "Paging: SEID " SEID_FMT " back to DEACTIVATED after %s", seid,
@@ -759,6 +759,7 @@ void smf_app::abandon_paging_n2_wait(
         "Paging: could not replace the paging rule of SEID " SEID_FMT, seid);
     sc->remove_procedure(sproc.get());
   }
+  return true;
 }
 
 //------------------------------------------------------------------------------

@@ -380,9 +380,9 @@ class smf_app {
    * @param [const seid_t&] seid: SMF-local SEID of the PDU session
    * @param [uint64_t] trxn_id: transaction ID of the failed paging cycle
    * @param [const std::string&] reason: for the logs
-   * @return void
+   * @return bool: true if the session was set back to DEACTIVATED
    */
-  void abandon_paging_n2_wait(
+  bool abandon_paging_n2_wait(
       const seid_t& seid, uint64_t trxn_id, const std::string& reason);
 
   /*

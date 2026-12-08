@@ -485,6 +485,28 @@ bool smf_pdu_session::try_abandon_paging_n2_wait(uint64_t trxn_id) {
 }
 
 //------------------------------------------------------------------------------
+bool smf_pdu_session::try_abandon_service_request_activation() {
+  std::unique_lock lock(m_pdu_session_mutex);
+  const paging_stage_e stage_before = paging_stage;
+  if (upCnx_state != upCnx_state_e::UPCNX_STATE_ACTIVATING ||
+      paging_stage != paging_stage_e::IDLE) {
+    log_paging_decision(
+        seid, "try_abandon_service_request_activation", false, stage_before,
+        paging_stage, upCnx_state, paging_armed, n4_procedures_in_flight != 0,
+        n4_procedures_in_flight);
+    return false;
+  }
+  // No N4 was sent for this activation and the paging rule has not reported,
+  // so it stays armed as it is
+  upCnx_state = upCnx_state_e::UPCNX_STATE_DEACTIVATED;
+  log_paging_decision(
+      seid, "try_abandon_service_request_activation", true, stage_before,
+      paging_stage, upCnx_state, paging_armed, n4_procedures_in_flight != 0,
+      n4_procedures_in_flight);
+  return true;
+}
+
+//------------------------------------------------------------------------------
 paging_stage_e smf_pdu_session::get_paging_stage() const {
   std::shared_lock lock(m_pdu_session_mutex);
   return paging_stage;
@@ -2799,42 +2821,112 @@ bool smf_context::handle_pdu_session_update_sm_context_request(
         // PDU Session Establishment procedure
         // PDU Session Resource Setup Unsuccessful Transfer
 
+        // With paging enabled this failure can belong to a service request
+        // (paged or UE-triggered) rather than to an establishment. The handler
+        // at the end of this arm would answer 403 with a NAS Establishment
+        // Reject, which the AMF forwards to the UE and which releases the
+        // session, so none of the paging cases below reaches it: they answer
+        // 200 with the resulting upCnxState and no N1.
+        //
         // The gNB is asked twice per page (once from our answer to the
         // ACTIVATING /modify, once from the blob the AMF buffered) and refuses
-        // the second ask, which the AMF relays as a PDU_RES_SETUP_FAIL even
-        // though the page succeeded. The handler below would take it for a
-        // failed establishment and answer 403 with a NAS Establishment
-        // Reject, which the AMF forwards to the UE, releasing the session that
-        // has just come back up. So this arm sends no N1 and leaves upCnx_state
-        // and paging_stage alone: a PDU_RES_SETUP_RSP for the first ask may
-        // still be outstanding.
-        //
-        // paging_armed is in the predicate for the duplicate that arrives
-        // after the next AN release, where the other three tests are false; an
-        // establishing session can never hold it, so a genuine establishment
-        // failure still reaches the reject below.
-        const paging_stage_e fail_stage = sp->get_paging_stage();
-        const upCnx_state_e fail_state  = sp->get_upCnx_state();
-        if (smf_cfg->smf()->get_paging().enable() and
-            ((fail_state == upCnx_state_e::UPCNX_STATE_ACTIVATED) or
-             sp->is_paging_armed() or
-             (fail_stage == paging_stage_e::AWAITING_N2_SETUP_RSP) or
-             (fail_stage == paging_stage_e::AWAITING_DOWNLINK_N4_RSP))) {
-          Logger::smf_app().warn(
-              "PDU_RES_SETUP_FAIL ignored: the gNB is asked twice per page, "
-              "and this session's user plane is up, coming up, or armed for "
-              "the next page, SEID " SEID_FMT,
-              sp->seid);
-          nlohmann::json json_data = {};
-          json_data["upCnxState"] =
-              (fail_state == upCnx_state_e::UPCNX_STATE_ACTIVATED) ?
-                  "ACTIVATED" :
-              (fail_state == upCnx_state_e::UPCNX_STATE_ACTIVATING) ?
-                  "ACTIVATING" :
-                  "DEACTIVATED";
-          sm_context_resp_pending->res.set_json_data(json_data);
-          sm_context_resp_pending->res.set_http_code(http_status_code::OK);
-          break;  // update_upf stays false; no N1, no state change
+        // the second ask with cause multiple-PDU-session-ID-instances
+        // (TS 38.413 §8.2.1.4), which the AMF relays as a PDU_RES_SETUP_FAIL
+        // even though the page succeeded. Any other failure while the page
+        // waits for its N2 response is genuine: no successful response will
+        // follow, so the cycle is unwound to DEACTIVATED.
+        if (smf_cfg->smf()->get_paging().enable()) {
+          const paging_stage_e fail_stage = sp->get_paging_stage();
+          const upCnx_state_e fail_state  = sp->get_upCnx_state();
+
+          // The ask the gNB refused, and why. An undecodable transfer cannot
+          // be told apart from a genuine failure, and treating it as one is
+          // what keeps the session pageable.
+          bool duplicate_ask     = false;
+          std::string fail_cause = "undecodable transfer";
+          auto decoded_fail =
+              std::make_shared<PduSessionResourceSetupUnsuccessfulTransfer>();
+          if (smf_n2::get_instance().decode_n2_sm_information(
+                  decoded_fail, n2_sm_information) != KEncodeDecodeError) {
+            duplicate_ask =
+                (decoded_fail->getChoiceOfCause() ==
+                 Ngap_Cause_PR_radioNetwork) and
+                (decoded_fail->getCause() ==
+                 Ngap_CauseRadioNetwork_multiple_PDU_session_ID_instances);
+            fail_cause = "NGAP cause group " +
+                         std::to_string(decoded_fail->getChoiceOfCause()) +
+                         " value " + std::to_string(decoded_fail->getCause());
+          }
+
+          bool handled              = true;
+          bool unwound              = false;
+          upCnx_state_e reply_state = fail_state;
+          if ((fail_state == upCnx_state_e::UPCNX_STATE_ACTIVATED) or
+              (fail_stage == paging_stage_e::AWAITING_DOWNLINK_N4_RSP)) {
+            // A PDU_RES_SETUP_RSP has already been accepted for this
+            // activation: this is the refusal of the other ask
+            Logger::smf_app().warn(
+                "PDU_RES_SETUP_FAIL ignored (%s): a setup response has already "
+                "been accepted for this session, SEID " SEID_FMT,
+                fail_cause.c_str(), sp->seid);
+          } else if (fail_stage == paging_stage_e::AWAITING_N2_SETUP_RSP) {
+            if (duplicate_ask) {
+              // The gNB already holds the session from the other ask, whose
+              // PDU_RES_SETUP_RSP is still to come
+              Logger::smf_app().warn(
+                  "PDU_RES_SETUP_FAIL ignored (%s): the gNB refused the second "
+                  "ask of this page, SEID " SEID_FMT,
+                  fail_cause.c_str(), sp->seid);
+            } else if (smf_app_inst->abandon_paging_n2_wait(
+                           sp->seid, sp->get_paging_trxn_id(),
+                           "PDU_RES_SETUP_FAIL (" + fail_cause + ")")) {
+              unwound     = true;
+              reply_state = upCnx_state_e::UPCNX_STATE_DEACTIVATED;
+            } else {
+              // The cycle moved on in the meantime; report where it is now
+              reply_state = sp->get_upCnx_state();
+            }
+          } else if (fail_state == upCnx_state_e::UPCNX_STATE_ACTIVATING) {
+            // A UE-triggered service request: only one ask, so the failure is
+            // genuine. The compare-and-set refuses when a page has started
+            // meanwhile; that page then sends its own ask.
+            if (sp->try_abandon_service_request_activation()) {
+              Logger::smf_app().warn(
+                  "PDU_RES_SETUP_FAIL (%s): the UE-triggered service request "
+                  "failed, SEID " SEID_FMT " back to DEACTIVATED",
+                  fail_cause.c_str(), sp->seid);
+              unwound     = true;
+              reply_state = upCnx_state_e::UPCNX_STATE_DEACTIVATED;
+            } else {
+              reply_state = sp->get_upCnx_state();
+            }
+          } else if (sp->is_paging_armed()) {
+            // DEACTIVATED with a paging rule armed: no activation is in
+            // flight, so this is left over from an earlier one (for example
+            // the refused second ask, arriving after the next AN release). An
+            // establishing session never holds a paging rule, so a genuine
+            // establishment failure still reaches the reject below.
+            Logger::smf_app().warn(
+                "PDU_RES_SETUP_FAIL ignored (%s): stale, no activation of this "
+                "session is in flight, SEID " SEID_FMT,
+                fail_cause.c_str(), sp->seid);
+          } else {
+            handled = false;
+          }
+
+          if (handled) {
+            nlohmann::json json_data = {};
+            json_data["upCnxState"] =
+                (reply_state == upCnx_state_e::UPCNX_STATE_ACTIVATED) ?
+                    "ACTIVATED" :
+                (reply_state == upCnx_state_e::UPCNX_STATE_ACTIVATING) ?
+                    "ACTIVATING" :
+                    "DEACTIVATED";
+            if (unwound) json_data["cause"] = "INSUFFICIENT_UP_RESOURCES";
+            sm_context_resp_pending->res.set_json_data(json_data);
+            sm_context_resp_pending->res.set_http_code(http_status_code::OK);
+            break;  // update_upf stays false; no N1
+          }
         }
 
         Logger::smf_app().info(
