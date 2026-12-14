@@ -447,10 +447,13 @@ class session_network_triggered_service_request_procedure
   /**
    * The one failure branch of the response: returns upCnxState to
    * DEACTIVATED, clears the PFCP session state the modification assigned to
-   * the cached edges and ends the page with the paging rule left armed
+   * the cached edges, ends the page and replaces the paging rule, which has
+   * already reported
+   * @param [std::shared_ptr<smf::smf_context>] sc: smf context
    * @return ERROR, always
    */
-  smf_procedure_code abandon_page();
+  smf_procedure_code abandon_page(
+      std::shared_ptr<oai::app::smf::smf_context> sc);
 
   // dl_edges hold the N3 edges and ul_edges the N6 edges: the vectors are
   // named after the FAR built on them, not after the PDR

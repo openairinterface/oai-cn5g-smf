@@ -2742,7 +2742,8 @@ smf_procedure_code session_network_triggered_service_request_procedure::run(
 
 //------------------------------------------------------------------------------
 smf_procedure_code
-session_network_triggered_service_request_procedure::abandon_page() {
+session_network_triggered_service_request_procedure::abandon_page(
+    std::shared_ptr<smf::smf_context> sc) {
   sps->set_upCnx_state(upCnx_state_e::UPCNX_STATE_DEACTIVATED);
   // The UPF applies the IE blocks of a message in order and without rollback,
   // so an unknown prefix of the uplink rules may be live while the edges hold
@@ -2752,6 +2753,18 @@ session_network_triggered_service_request_procedure::abandon_page() {
   // may still hold rules carrying them, and they would be handed out again.
   clear_cached_edges();
   sps->end_paging(/* keep_armed = */ true);
+
+  // The paging rule has already reported, so replace it to let the next
+  // downlink packet page again
+  auto proc = std::make_shared<session_paging_rearm_procedure>(sps);
+  std::shared_ptr<smf_procedure> sproc = proc;
+  sc->insert_procedure(sproc);
+  if (proc->run() != smf_procedure_code::CONTINUE) {
+    Logger::smf_app().error(
+        "Paging: could not replace the paging rule of SEID " SEID_FMT,
+        sps->seid);
+    sc->remove_procedure(sproc.get());
+  }
   return smf_procedure_code::ERROR;
 }
 
@@ -2773,7 +2786,7 @@ session_network_triggered_service_request_procedure::handle_itti_msg(
         "Paging: the UPF refused the uplink N4 modification of "
         "SEID " SEID_FMT " (cause %d); abandoning the page",
         sps->seid, cause.cause_value);
-    return abandon_page();
+    return abandon_page(sc);
   }
 
   // Harvest the uplink F-TEIDs the UPF allocated into the edges cached by
@@ -2801,7 +2814,7 @@ session_network_triggered_service_request_procedure::handle_itti_msg(
         " has %zu QoS flow(s) and at least one without an uplink F-TEID; "
         "abandoning the page",
         sps->seid, flows.size());
-    return abandon_page();
+    return abandon_page(sc);
   }
 
   // Populate the N1N2 message transfer content
@@ -2838,7 +2851,7 @@ session_network_triggered_service_request_procedure::handle_itti_msg(
         "Paging: could not build the N2 container; abandoning the page for "
         "SEID " SEID_FMT,
         sps->seid);
-    return abandon_page();
+    return abandon_page(sc);
   }
   oai::utils::conv::convert_string_2_hex(n2_sm_info, n2_sm_info_hex);
   session_report_msg.set_n2_sm_information(n2_sm_info_hex);
@@ -2886,7 +2899,7 @@ session_network_triggered_service_request_procedure::handle_itti_msg(
         "Paging: SEID " SEID_FMT
         " could not move to ACTIVATING; abandoning the page",
         sps->seid);
-    return abandon_page();
+    return abandon_page(sc);
   }
 
   // POST the N1N2 message transfer; smf_sbi assembles the multipart body with
@@ -2904,7 +2917,7 @@ session_network_triggered_service_request_procedure::handle_itti_msg(
     Logger::smf_app().error(
         "Could not send ITTI message %s to task TASK_SMF_SBI",
         itti_sbi_report->get_msg_name());
-    return abandon_page();
+    return abandon_page(sc);
   }
 
   // Bound the wait for the N2 response: an AMF that cannot reach the UE need
