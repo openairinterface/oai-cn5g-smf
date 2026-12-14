@@ -344,6 +344,9 @@ class session_update_sm_context_procedure : public smf_session_procedure {
   // set when this procedure emitted the Remove PDR/FAR of the armed paging
   // rule; also keeps a re-entry for the next UPF from removing them again
   bool m_paging_removes_emitted = false;
+  // set when an AN release ended a page that had already consumed the paging
+  // rule: the rule is replaced once the UPF accepts the release
+  bool m_rearm_paging = false;
 };
 
 //------------------------------------------------------------------------------

@@ -1814,18 +1814,22 @@ smf_procedure_code session_update_sm_context_procedure::run(
       // An AN release during a page tears the edges down and zeroes the
       // uplink F-TEID, so the paging state has to be closed here - before the
       // removes below - or the next wake-up would advertise a dead tunnel.
-      // The rule stays armed: it is still installed in the UPF, and only the
-      // downlink N4 modification removes it.
+      // The rule stays armed: it is still installed in the UPF. While the N2
+      // response is awaited no N4 procedure of the page is outstanding, but
+      // the rule has already reported, so it is replaced once the UPF accepts
+      // this release. In the other stages the outstanding N4 procedure of the
+      // page deals with the rule.
       if (paging_enabled) {
         const paging_stage_e stage_at_an_release = sps->get_paging_stage();
         if (stage_at_an_release != paging_stage_e::IDLE) {
           Logger::smf_app().error(
               "Paging: AN release for SEID " SEID_FMT
-              " while a page is in flight (stage %s); abandoning the page, "
-              "the armed pair stays on the UPF",
+              " while a page is in flight (stage %s); abandoning the page",
               sps->seid,
               paging_stage_e2str.at(static_cast<int>(stage_at_an_release))
                   .c_str());
+          m_rearm_paging =
+              (stage_at_an_release == paging_stage_e::AWAITING_N2_SETUP_RSP);
           sps->end_paging(/* keep_armed = */ true);
         }
       }
@@ -1864,12 +1868,14 @@ smf_procedure_code session_update_sm_context_procedure::run(
           sps->get_session_handler()->release_pdr_id(pdr_pg);
         }
       } else if (paging_enabled && sps->is_paging_armed()) {
-        Logger::smf_app().error(
-            "Paging: SEID " SEID_FMT
-            " is still armed from a previous, "
-            "unanswered page; not arming again. It will not page until "
-            "released.",
-            sps->seid);
+        if (!m_rearm_paging) {
+          Logger::smf_app().error(
+              "Paging: SEID " SEID_FMT
+              " is still armed from a previous, "
+              "unanswered page; not arming again. It will not page until "
+              "released.",
+              sps->seid);
+        }
       } else if (paging_enabled && !sps->ipv4) {
         // IPv6-only session: the PDI is IPv4-only
         Logger::smf_app().warn(
@@ -2324,6 +2330,19 @@ smf_procedure_code session_update_sm_context_procedure::handle_itti_msg(
         Logger::smf_app().info(
             "Paging armed for SEID " SEID_FMT " (PDR %u / FAR %u)", sps->seid,
             m_pending_paging_pdr_id.rule_id, m_pending_paging_far_id.far_id);
+      }
+      if (m_rearm_paging) {
+        // The paging rule has already reported, so replace it to let the next
+        // downlink packet page again
+        auto proc = std::make_shared<session_paging_rearm_procedure>(sps);
+        std::shared_ptr<smf_procedure> sproc = proc;
+        sc->insert_procedure(sproc);
+        if (proc->run() != smf_procedure_code::CONTINUE) {
+          Logger::smf_app().error(
+              "Paging: could not replace the paging rule of SEID " SEID_FMT,
+              sps->seid);
+          sc->remove_procedure(sproc.get());
+        }
       }
 
       json_data["upCnxState"] = "DEACTIVATED";
