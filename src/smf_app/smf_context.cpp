@@ -338,9 +338,12 @@ uint16_t smf_pdu_session::get_n4_in_flight() const {
 
 //------------------------------------------------------------------------------
 bool smf_pdu_session::n4_in_flight_is_stale() const {
-  // m_pdu_session_mutex is held by the caller; it is not recursive.
-  return (std::chrono::steady_clock::now() - n4_in_flight_since) >=
-         std::chrono::seconds(PAGING_STALE_SECONDS);
+  std::shared_lock lock(m_pdu_session_mutex);
+  // n4_in_flight_since is refreshed on every registration, so this holds
+  // only when every registered N4 procedure is stale
+  return (n4_procedures_in_flight != 0) &&
+         ((std::chrono::steady_clock::now() - n4_in_flight_since) >=
+          std::chrono::seconds(PAGING_STALE_SECONDS));
 }
 
 //------------------------------------------------------------------------------
@@ -370,10 +373,9 @@ bool smf_pdu_session::try_begin_paging() {
         n4_procedures_in_flight);
     return false;
   }
-  // The only place staleness overrides the count: nothing times out an N4
-  // response and an orphaned procedure is never unregistered, so one lost
-  // response would otherwise leave this session unpageable for good.
-  if (n4_procedures_in_flight != 0 && !n4_in_flight_is_stale()) {
+  // Stale N4 procedures are removed by the caller beforehand, see
+  // smf_context::remove_stale_n4_procedures()
+  if (n4_procedures_in_flight != 0) {
     log_paging_decision(
         seid, "try_begin_paging", false, stage_before, paging_stage,
         upCnx_state, paging_armed, n4_procedures_in_flight != 0,
@@ -824,6 +826,28 @@ void smf_context::remove_procedure(smf_procedure* proc) {
 }
 
 //------------------------------------------------------------------------------
+void smf_context::remove_stale_n4_procedures(
+    const std::shared_ptr<smf_pdu_session>& sp) {
+  // Held across the check and the removal: no procedure can be registered in
+  // between
+  std::unique_lock<std::recursive_mutex> lock(m_context);
+  if (!sp->n4_in_flight_is_stale()) return;
+  std::vector<std::shared_ptr<smf_procedure>> stale = {};
+  for (const auto& proc : pending_procedures) {
+    auto session_proc = std::dynamic_pointer_cast<smf_session_procedure>(proc);
+    if (session_proc && (session_proc->sps == sp)) stale.push_back(proc);
+  }
+  for (const auto& proc : stale) {
+    Logger::smf_app().warn(
+        "SEID " SEID_FMT
+        ": no N4 response after %u s, timing out procedure "
+        "(transaction %" PRIu64 ")",
+        sp->seid, PAGING_STALE_SECONDS, proc->trxn_id);
+    remove_procedure(proc.get());
+  }
+}
+
+//------------------------------------------------------------------------------
 void smf_context::handle_itti_msg(
     itti_n4_session_establishment_response& seresp) {
   std::shared_ptr<smf_procedure> proc = {};
@@ -1005,6 +1029,9 @@ void smf_context::handle_itti_msg(
                   pdr_id.rule_id, armed_pdr_id.rule_id, sp->is_paging_armed());
               break;
             }
+            // Nothing else times out an N4 response: without this, one lost
+            // response would leave the session unpageable for good
+            remove_stale_n4_procedures(sp);
             // A duplicate DLDR is normal - the UPF retransmits its report
             // until it is answered - so gate on a compare-and-set.
             if (!sp->try_begin_paging()) {

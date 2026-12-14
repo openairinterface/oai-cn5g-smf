@@ -179,9 +179,17 @@ class smf_pdu_session : public std::enable_shared_from_this<smf_pdu_session> {
   uint16_t get_n4_in_flight() const;
 
   /*
+   * Whether N4 procedures are in flight and the newest of them was
+   * registered at least PAGING_STALE_SECONDS ago
+   * @param void
+   * @return bool: true if every N4 procedure in flight is stale
+   */
+  bool n4_in_flight_is_stale() const;
+
+  /*
    * Compare-and-set taking the session from idle and pageable to paging:
    * requires DEACTIVATED, stage IDLE, no page in flight and no N4 procedure
-   * in flight (unless that count is stale). Sets stage AWAITING_UPLINK_N4_RSP.
+   * in flight. Sets stage AWAITING_UPLINK_N4_RSP.
    * @param void
    * @return bool: true if this caller now owns the paging procedure
    */
@@ -526,14 +534,6 @@ class smf_pdu_session : public std::enable_shared_from_this<smf_pdu_session> {
   mutable std::shared_mutex m_pdu_session_mutex;
 
  private:
-  /*
-   * Whether the N4 in-flight count is old enough to be overridden.
-   * m_pdu_session_mutex must be held by the caller; it is not recursive.
-   * @param void
-   * @return bool: true if the count is stale
-   */
-  bool n4_in_flight_is_stale() const;
-
   std::shared_ptr<itti_sbi_msg> pending_n11_msg;
   uint8_t number_retransmission_T3591;
   uint8_t number_retransmission_T3592;
@@ -673,6 +673,14 @@ class smf_context : public std::enable_shared_from_this<smf_context> {
    * @return void
    */
   void remove_procedure(smf_procedure* proc);
+
+  /*
+   * Time out the N4 procedures of a PDU session when all of them are stale:
+   * they are unregistered, so a late response to them is discarded
+   * @param [const std::shared_ptr<smf_pdu_session>&] sp: PDU session
+   * @return void
+   */
+  void remove_stale_n4_procedures(const std::shared_ptr<smf_pdu_session>& sp);
 
   /*
    * Handle N4 message (session establishment response) from UPF
