@@ -1948,7 +1948,7 @@ smf_procedure_code session_update_sm_context_procedure::run(
 
 //------------------------------------------------------------------------------
 void session_update_sm_context_procedure::abandon_paging_activation(
-    const char* reason) {
+    const std::shared_ptr<smf::smf_context>& sc, const char* reason) {
   // The two call sites in shared code sit ahead of the switch on
   // session_procedure_type, in code run by every update procedure. Only the
   // STEP2 procedure that sends the downlink N4 modification owns the paging
@@ -1992,6 +1992,17 @@ void session_update_sm_context_procedure::abandon_paging_activation(
   // keep_armed = false clears paging_armed in the same critical section as
   // the stage: the failure counterpart of commit_paging_activated().
   sps->end_paging(/* keep_armed = */ false);
+
+  // Install a fresh paging rule, so that the next downlink packet pages again
+  auto proc = std::make_shared<session_paging_rearm_procedure>(sps);
+  std::shared_ptr<smf_procedure> sproc = proc;
+  sc->insert_procedure(sproc);
+  if (proc->run() != smf_procedure_code::CONTINUE) {
+    Logger::smf_app().error(
+        "Paging: could not re-arm the paging rule of SEID " SEID_FMT,
+        sps->seid);
+    sc->remove_procedure(sproc.get());
+  }
 }
 
 //------------------------------------------------------------------------------
@@ -2083,7 +2094,7 @@ smf_procedure_code session_update_sm_context_procedure::handle_itti_msg(
             "Paging: the UPF rejected the downlink N4 modification of "
             "SEID " SEID_FMT " with cause %d",
             sps->seid, cause.cause_value);
-        abandon_paging_activation("the UPF rejected the N4 modification");
+        abandon_paging_activation(sc, "the UPF rejected the N4 modification");
         // An ACCEPTED 5GSM cause on purpose: send_pdu_session_update_response()
         // gates its whole switch on it, and a rejected one would force a 406
         // and throw the 200 OK DEACTIVATED / INSUFFICIENT_UP_RESOURCES answer
@@ -2128,7 +2139,7 @@ smf_procedure_code session_update_sm_context_procedure::handle_itti_msg(
     // This ERROR return is ahead of the switch below, so nothing else would
     // close the paging stage: it would stay AWAITING_DOWNLINK_N4_RSP and every
     // later page would be refused as busy.
-    abandon_paging_activation("the current UPF could not be resolved");
+    abandon_paging_activation(sc, "the current UPF could not be resolved");
     // TODO is this enough as an error message? We have cause 31 but not
     // values
     return smf_procedure_code::ERROR;
@@ -2200,7 +2211,7 @@ smf_procedure_code session_update_sm_context_procedure::handle_itti_msg(
         "PDU Session establishment modification failed. Wrong QFI. Sending "
         "reject");
     // As above: close the paging stage before this early return.
-    abandon_paging_activation("the N4 response did not serve every QFI");
+    abandon_paging_activation(sc, "the N4 response did not serve every QFI");
     n11_triggered_pending->res.set_cause(k5gsmCauseRequestRejectedUnspecified);
     return smf_procedure_code::ERROR;
   }
@@ -2967,9 +2978,10 @@ session_network_triggered_service_request_procedure::handle_itti_msg(
 smf_procedure_code session_paging_rearm_procedure::run() {
   std::shared_ptr<upf_graph> graph =
       sps->get_session_handler()->get_session_graph();
+  // The old IDs are zero when the old rule is already gone from the UPF:
+  // then the new rule is only created
   sps->get_session_handler()->get_paging_rule_ids(m_old_pdr_id, m_old_far_id);
-  if (!graph || !sps->ipv4 || m_old_pdr_id.rule_id == 0 ||
-      m_old_far_id.far_id == 0) {
+  if (!graph || !sps->ipv4) {
     return smf_procedure_code::ERROR;
   }
 
@@ -3000,12 +3012,16 @@ smf_procedure_code session_paging_rearm_procedure::run() {
       endpoint(upf->node_id.u1.ipv4_address, pfcp::default_port);
 
   // The UPF applies the Removes before the Creates
-  pfcp::remove_pdr remove_pdr = {};
-  remove_pdr.set(m_old_pdr_id);
-  n4_triggered->pfcp_ies.set(remove_pdr);
-  pfcp::remove_far remove_far = {};
-  remove_far.set(m_old_far_id);
-  n4_triggered->pfcp_ies.set(remove_far);
+  if (m_old_pdr_id.rule_id != 0) {
+    pfcp::remove_pdr remove_pdr = {};
+    remove_pdr.set(m_old_pdr_id);
+    n4_triggered->pfcp_ies.set(remove_pdr);
+  }
+  if (m_old_far_id.far_id != 0) {
+    pfcp::remove_far remove_far = {};
+    remove_far.set(m_old_far_id);
+    n4_triggered->pfcp_ies.set(remove_far);
+  }
   n4_triggered->pfcp_ies.set(paging::make_paging_create_far(m_new_far_id));
   n4_triggered->pfcp_ies.set(paging::make_paging_create_pdr(
       m_new_pdr_id, m_new_far_id, ul_edges[0]->precedence, sps->ipv4_address,
@@ -3038,9 +3054,12 @@ smf_procedure_code session_paging_rearm_procedure::handle_itti_msg(
         sps->seid, cause.cause_value);
     return smf_procedure_code::OK;
   }
-  sps->get_session_handler()->release_pdr_id(m_old_pdr_id);
-  sps->get_session_handler()->release_far_id(m_old_far_id);
+  if (m_old_pdr_id.rule_id != 0)
+    sps->get_session_handler()->release_pdr_id(m_old_pdr_id);
+  if (m_old_far_id.far_id != 0)
+    sps->get_session_handler()->release_far_id(m_old_far_id);
   sps->get_session_handler()->set_paging_rule_ids(m_new_pdr_id, m_new_far_id);
+  sps->set_paging_armed(true);
   Logger::smf_app().info(
       "Paging: SEID " SEID_FMT " re-armed (PDR %u / FAR %u)", sps->seid,
       m_new_pdr_id.rule_id, m_new_far_id.far_id);

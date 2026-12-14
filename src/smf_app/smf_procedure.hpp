@@ -329,13 +329,16 @@ class session_update_sm_context_procedure : public smf_session_procedure {
    * the UPF rejected the downlink N4 modification or its response could not
    * be used: back to DEACTIVATED, the only state a page can start from,
    * paging rule IDs released if this procedure emitted their Removes, paging
-   * state reset. It sends no N4 message and rolls nothing back on the UPF:
-   * whatever the UPF applied stays. A no-op on an ordinary service request
-   * and when paging is disabled.
+   * state reset, then a fresh paging rule installed. It rolls nothing else
+   * back on the UPF: whatever the UPF applied stays. A no-op on an ordinary
+   * service request and when paging is disabled.
+   * @param [const std::shared_ptr<smf::smf_context>&] sc: smf context
    * @param [const char*] reason: what went wrong, for the log line
    * @return void
    */
-  void abandon_paging_activation(const char* reason);
+  void abandon_paging_activation(
+      const std::shared_ptr<oai::app::smf::smf_context>& sc,
+      const char* reason);
 
   // Paging rule IDs allocated by this procedure; handed over to the session
   // handler only once the N4 response says the rule is live
@@ -474,7 +477,8 @@ class session_network_triggered_service_request_procedure
 /*
  * Replaces the paging rule after a failed page: the old rule has already
  * reported, so one N4 modification removes it and creates a fresh one that
- * reports the next downlink packet.
+ * reports the next downlink packet. With no old rule stored, the fresh one is
+ * only created.
  */
 class session_paging_rearm_procedure : public smf_session_procedure {
  public:
