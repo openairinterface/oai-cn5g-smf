@@ -402,6 +402,27 @@ pfcp::pdi smf_session_procedure::pfcp_build_pdi(
 }
 
 //------------------------------------------------------------------------------
+// The session has a single URR (pfcp_create_urr on the first access edge), and
+// TS 29.244 §5.2.2 measures only the traffic of the PDRs that reference it: a
+// PDR without the URR ID, uplink or downlink, is not counted. So every PDR on
+// this UPF links that URR, and none sends URR ID 0 (not a valid rule ID).
+pfcp::urr_id_t smf_session_procedure::session_urr_id(
+    const std::shared_ptr<qos_upf_edge>& edge) const {
+  if (edge->urr_id.urr_id != 0) return edge->urr_id;
+  if (edge->associated_edge && edge->associated_edge->urr_id.urr_id != 0)
+    return edge->associated_edge->urr_id;
+  std::shared_ptr<upf_graph> graph =
+      sps->get_session_handler()->get_session_graph();
+  if (graph) {
+    for (const auto& e : graph->get_access_edges()) {
+      if (e->source_upf == edge->source_upf && e->urr_id.urr_id != 0)
+        return e->urr_id;
+    }
+  }
+  return pfcp::urr_id_t{};
+}
+
+//------------------------------------------------------------------------------
 pfcp::create_pdr smf_session_procedure::pfcp_create_pdr(
     const std::shared_ptr<qos_upf_edge>& edge) {
   // When we have a PDR and edge is uplink we know we are in a downlink
@@ -459,7 +480,8 @@ pfcp::create_pdr smf_session_procedure::pfcp_create_pdr(
   }
 
   if (cfg.enable_usage_reporting()) {
-    create_pdr.set(edge->urr_id);
+    const pfcp::urr_id_t urr_id = session_urr_id(edge);
+    if (urr_id.urr_id != 0) create_pdr.set(urr_id);
   }
 
   return create_pdr;
@@ -559,8 +581,8 @@ pfcp::update_pdr smf_session_procedure::pfcp_update_pdr(
   }
 
   if (cfg.enable_usage_reporting()) {
-    pfcp::urr_id_t urr_id = edge->urr_id;
-    update_pdr.set(urr_id);
+    const pfcp::urr_id_t urr_id = session_urr_id(edge);
+    if (urr_id.urr_id != 0) update_pdr.set(urr_id);
   }
 
   precedence.precedence = edge->precedence;
