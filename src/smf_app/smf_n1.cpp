@@ -399,9 +399,13 @@ bool smf_n1::create_n1_pdu_session_modification_command(
   // Get the authorized QoS Rules
   std::vector<oai::nas::QosRule> qos_rule_list =
       sp->get_session_handler()->get_qos_rules();
-  oai::nas::QosRules qos_rules = {};
-  qos_rules.Set(qos_rule_list);
-  pdu_session_modification_command->SetAuthorizedQosRules(qos_rules);
+  // An empty QosRules IE declares a minimum length but encodes no rule, which
+  // breaks the message length, so leave the optional IE out instead
+  if (!qos_rule_list.empty()) {
+    oai::nas::QosRules qos_rules = {};
+    qos_rules.Set(qos_rule_list);
+    pdu_session_modification_command->SetAuthorizedQosRules(qos_rules);
+  }
 
   // Optional MappedEPSBearerContexts IE (N26 EPS interworking)
 
@@ -535,9 +539,13 @@ bool smf_n1::create_n1_pdu_session_modification_command(
     }
   }
 
-  oai::nas::QosRules qos_rules = {};
-  qos_rules.Set(qos_rule_list);
-  pdu_session_modification_command->SetAuthorizedQosRules(qos_rules);
+  // An empty QosRules IE declares a minimum length but encodes no rule, which
+  // breaks the message length, so leave the optional IE out instead
+  if (!qos_rule_list.empty()) {
+    oai::nas::QosRules qos_rules = {};
+    qos_rules.Set(qos_rule_list);
+    pdu_session_modification_command->SetAuthorizedQosRules(qos_rules);
+  }
 
   // Optional MappedEPSBearerContexts IE (N26 EPS interworking)
 

@@ -1662,6 +1662,14 @@ smf_procedure_code session_update_sm_context_procedure::run(
     case session_management_procedures_type_e::
         PDU_SESSION_MODIFICATION_UE_INITIATED_STEP2: {
       for (const auto& dl_edge : dl_edges_to_update) {
+        if (!gnb_fteid.v4 && !gnb_fteid.v6) {
+          // No DL NG-U UP TNL Information from the RAN (optional in the
+          // Modify Response, TS 38.413 §9.3.4.4): the DL tunnel is unchanged
+          Logger::smf_app().debug(
+              "QFI %d no new dl_fteid from the RAN, keeping the current one",
+              dl_edge->qfi.qfi);
+          continue;
+        }
         if (gnb_fteid == dl_edge->next_hop_fteid) {
           Logger::smf_app().debug(
               "QFI %d dl_fteid unchanged", dl_edge->qfi.qfi);
