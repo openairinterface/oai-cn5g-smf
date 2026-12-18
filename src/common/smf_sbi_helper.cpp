@@ -24,6 +24,14 @@ void smf_sbi_helper::set_problem_details(
 }
 
 //------------------------------------------------------------------------------
+std::string smf_sbi_helper::get_n1n2_failure_notification_uri(
+    uint64_t seid, uint64_t trxn_id) {
+  return smf_cfg->local().get_sbi().get_url(smf_cfg->enable_tls()) +
+         SmfCallbackBase() + "/" + std::to_string(seid) + "/" +
+         SmfCallbackN1N2FailureNotify + "/" + std::to_string(trxn_id);
+}
+
+//------------------------------------------------------------------------------
 std::string smf_sbi_helper::get_amf_comm_ue_context_n1_n2_message_base_uri(
     const std::string& supi) {
   std::string fmr_format_str = {};

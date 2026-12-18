@@ -285,6 +285,15 @@ void smf_app_task(void*) {
         }
         break;
 
+      case N11_SESSION_N1N2_MESSAGE_TRANSFER_FAILURE_NOTIFICATION:
+        if (itti_sbi_n1n2_message_transfer_failure_notification* m =
+                dynamic_cast<
+                    itti_sbi_n1n2_message_transfer_failure_notification*>(
+                    msg)) {
+          smf_app_inst->handle_itti_msg(std::ref(*m));
+        }
+        break;
+
       case N11_SESSION_CREATE_SM_CONTEXT_RESPONSE:
         if (itti_sbi_create_sm_context_response* m =
                 dynamic_cast<itti_sbi_create_sm_context_response*>(msg)) {
@@ -364,6 +373,10 @@ void smf_app_task(void*) {
               break;
             case TASK_SMF_APP_TIMEOUT_NRF_NF_SUBSCRIBE_NOTIFY:
               smf_app_inst->timer_nrf_subscribe_notify(
+                  to->timer_id, to->arg2_user);
+              break;
+            case TASK_SMF_APP_TIMEOUT_PAGING_N2_WAIT:
+              smf_app_inst->timer_paging_n2_wait_timeout(
                   to->timer_id, to->arg2_user);
               break;
             default:;
@@ -672,84 +685,11 @@ void smf_app::handle_itti_msg(
           m.response_code, m.cause.c_str());
       if ((m.response_code != http_status_code::OK) and
           (m.response_code != http_status_code::ACCEPTED)) {
-        Logger::smf_app().debug("Send failure indication to UPF");
-        // TODO: to be completed
-        pfcp::node_id_t up_node_id = {};
-        // Get UPF node
-        std::shared_ptr<smf_context_ref> scf = {};
-        if (smf_app_inst->is_scid_2_smf_context(m.scid)) {
-          scf = scid_2_smf_context(m.scid);
-          // up_node_id = scf.get()->upf_node_id;
-        } else {
-          Logger::smf_app().warn(
-              "SM Context associated with this id " SCID_FMT " does not exit!",
-              m.scid);
-          return;
-        }
-
-        std::shared_ptr<smf_context> sc = {};
-        if (is_supi_2_smf_context(scf.get()->supi)) {
-          Logger::smf_app().debug(
-              "Update SMF context with SUPI %s", scf.get()->supi);
-          sc = supi_2_smf_context(scf.get()->supi);
-        }
-
-        if (sc.get() == nullptr) {
-          Logger::smf_app().warn(
-              "SM Context associated with this id " SCID_FMT " does not exit!",
-              m.scid);
-          return;
-        }
-
-        std::shared_ptr<smf_pdu_session> sp = {};
-        if (!sc.get()->find_pdu_session(scf.get()->pdu_session_id, sp)) {
-          Logger::smf_app().warn("PDU session context does not exist!");
-          return;
-        }
-
-        // TODO when is this triggered and what should we do in that case?
-
-        std::shared_ptr<upf_graph> graph =
-            sp->get_session_handler()->get_session_graph();
-        if (!graph) {
-          Logger::smf_app().warn("PDU sessions graph does not exist!");
-          return;
-        }
-        std::vector<std::shared_ptr<qos_upf_edge>> dl_edges;
-        std::vector<std::shared_ptr<qos_upf_edge>> ul_edges;
-        std::shared_ptr<pfcp_association> current_upf;
-        // TODO what is exactly happening here or should happen?
-        // and why is this not in the procedure?
-        graph->start_asynch_dfs_procedure(true);
-        graph->dfs_next_upf(dl_edges, ul_edges, current_upf);
-
-        if (!current_upf) {
-          Logger::smf_app().warn("Could not select UPF in graph!");
-          return;
-        }
-
-        up_node_id = current_upf->node_id;
-
-        std::shared_ptr<itti_n4_session_failure_indication>
-            itti_n4_failure_indication =
-                std::make_shared<itti_n4_session_failure_indication>(
-                    TASK_SMF_APP, TASK_SMF_N4);
-
-        itti_n4_failure_indication->seid    = m.seid;
-        itti_n4_failure_indication->trxn_id = m.trxn_id;
-        itti_n4_failure_indication->r_endpoint =
-            endpoint(up_node_id.u1.ipv4_address, pfcp::default_port);
-
-        Logger::smf_app().info(
-            "Sending ITTI message %s to task TASK_SMF_N4",
-            itti_n4_failure_indication->get_msg_name());
-        int ret = itti_inst->send_msg(itti_n4_failure_indication);
-        if (RETURNok != ret) {
-          Logger::smf_app().error(
-              "Could not send ITTI message %s to task TASK_SMF_N4",
-              itti_n4_failure_indication->get_msg_name());
-          return;
-        }
+        // The AMF refused the transfer: the UE will not be paged
+        abandon_paging_n2_wait(
+            m.seid, m.trxn_id,
+            "N1N2 transfer refused (HTTP " + std::to_string(m.response_code) +
+                ", cause " + m.cause + ")");
       }
     } break;
 
@@ -758,6 +698,107 @@ void smf_app::handle_itti_msg(
           "Unknown procedure type %d", (int) m.procedure_type);
     }
   }
+}
+
+//------------------------------------------------------------------------------
+void smf_app::handle_itti_msg(
+    itti_sbi_n1n2_message_transfer_failure_notification& m) {
+  // Every cause means that the user plane will not come up
+  abandon_paging_n2_wait(
+      m.seid, m.trxn_id,
+      "N1N2 transfer failure notification (cause " + m.cause + ")");
+}
+
+//------------------------------------------------------------------------------
+bool smf_app::trigger_n1n2_failure_notification(
+    std::shared_ptr<itti_sbi_n1n2_message_transfer_failure_notification> msg) {
+  if (RETURNok != itti_inst->send_msg(msg)) {
+    Logger::smf_app().error(
+        "Could not send ITTI message %s to task TASK_SMF_APP",
+        msg->get_msg_name());
+    return false;
+  }
+  return true;
+}
+
+//------------------------------------------------------------------------------
+bool smf_app::abandon_paging_n2_wait(
+    const seid_t& seid, uint64_t trxn_id, const std::string& reason) {
+  std::shared_ptr<smf_context> sc     = {};
+  std::shared_ptr<smf_pdu_session> sp = {};
+  if (!seid_2_smf_context(seid, sc) ||
+      !sc->find_pdu_session_from_seid(seid, sp)) {
+    Logger::smf_app().warn(
+        "Paging: no PDU session for SEID " SEID_FMT " (%s)", seid,
+        reason.c_str());
+    return false;
+  }
+
+  // Ignore a failure that comes after the UE answered, after an AN release,
+  // or for an earlier paging cycle
+  if (!sp->try_abandon_paging_n2_wait(trxn_id)) {
+    Logger::smf_app().info(
+        "Paging: SEID " SEID_FMT " ignores %s", seid, reason.c_str());
+    return false;
+  }
+  Logger::smf_app().warn(
+      "Paging: SEID " SEID_FMT " back to DEACTIVATED after %s", seid,
+      reason.c_str());
+
+  // Clear the uplink state of the edges so the next activation starts fresh.
+  // The rule IDs are not released: the UPF may still hold the rules.
+  std::shared_ptr<upf_graph> graph =
+      sp->get_session_handler()->get_session_graph();
+  if (graph) {
+    for (const auto& e3 : graph->get_access_edges()) {  // N3 edges
+      if (e3->associated_edge) e3->associated_edge->clear_session();  // N6
+      e3->clear_session();
+    }
+  }
+  sp->end_paging(/* keep_armed = */ true);
+
+  // The paging rule has already reported, so replace it to let the next
+  // downlink packet page again
+  auto proc = std::make_shared<session_paging_rearm_procedure>(sp);
+  std::shared_ptr<smf_procedure> sproc = proc;
+  sc->insert_procedure(sproc);
+  if (proc->run() != smf_procedure_code::CONTINUE) {
+    Logger::smf_app().error(
+        "Paging: could not replace the paging rule of SEID " SEID_FMT, seid);
+    sc->remove_procedure(sproc.get());
+  }
+  return true;
+}
+
+//------------------------------------------------------------------------------
+void smf_app::timer_paging_n2_wait_timeout(timer_id_t timer_id, uint64_t seid) {
+  std::shared_ptr<smf_context> sc     = {};
+  std::shared_ptr<smf_pdu_session> sp = {};
+  if (!seid_2_smf_context(seid, sc) ||
+      !sc->find_pdu_session_from_seid(seid, sp)) {
+    Logger::smf_app().debug(
+        "Paging: guard timer %u expired for SEID " SEID_FMT
+        ", which no longer exists",
+        timer_id, seid);
+    return;
+  }
+
+  // A timer removed while its expiry was already queued, or one of an
+  // earlier cycle, is not the current guard and must not touch this one
+  uint64_t trxn_id = 0;
+  if (!sp->take_paging_n2_wait_timer(timer_id, trxn_id)) {
+    Logger::smf_app().debug(
+        "Paging: ignoring stale guard timer %u of SEID " SEID_FMT, timer_id,
+        seid);
+    return;
+  }
+
+  // The AMF accepted the N1N2 message transfer but neither the N2 response
+  // nor an N1N2 transfer failure notification has come
+  abandon_paging_n2_wait(
+      seid, trxn_id,
+      "no N2 response " + std::to_string(PAGING_N2_WAIT_GUARD_SECONDS) +
+          " s after the N1N2 message transfer");
 }
 
 //------------------------------------------------------------------------------

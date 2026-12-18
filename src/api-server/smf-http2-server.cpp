@@ -7,6 +7,7 @@
 #include <boost/algorithm/string.hpp>
 #include <boost/thread.hpp>
 #include <boost/thread/future.hpp>
+#include <charconv>
 #include <nlohmann/json.hpp>
 #include <string>
 
@@ -470,6 +471,16 @@ void smf_http2_server::start() {
               }
             }
 
+            // N1N2 transfer failure notification (TS 29.518 §5.2.2.3.2):
+            // /nsmf-callback/v1/{seid}/n1n2-failure-notify/{trxn_id}
+            if (boost::iequals(
+                    callback_api,
+                    smf_sbi_helper::SmfCallbackN1N2FailureNotify)) {
+              this->n1n2_failure_notification_handler(
+                  scid, action, msg, response);
+              return;
+            }
+
             // TODO:
             response.write_head(http_status_code::BAD_REQUEST);
             response.end();
@@ -859,6 +870,49 @@ void smf_http2_server::nf_status_notify_handler(
     h.emplace("content-type", header_value{content_type});
     response.end(json_data.dump().c_str());
   }
+}
+
+//------------------------------------------------------------------------------
+void smf_http2_server::n1n2_failure_notification_handler(
+    const std::string& seid, const std::string& trxn_id,
+    const std::string& body, const response& response) {
+  Logger::smf_api_server().info(
+      "Received an N1N2 transfer failure notification (SEID %s, trxn %s)",
+      seid.c_str(), trxn_id.c_str());
+
+  auto itti_msg =
+      std::make_shared<itti_sbi_n1n2_message_transfer_failure_notification>(
+          TASK_SMF_SBI, TASK_SMF_APP);
+
+  // Both IDs are decimal numbers written by this SMF
+  const auto to_u64 = [](const std::string& str, uint64_t& value) {
+    const char* end = str.data() + str.size();
+    auto [ptr, ec]  = std::from_chars(str.data(), end, value);
+    return !str.empty() && ec == std::errc() && ptr == end;
+  };
+  if (!to_u64(seid, itti_msg->seid) || !to_u64(trxn_id, itti_msg->trxn_id)) {
+    response.write_head(http_status_code::NOT_FOUND);
+    response.end();
+    return;
+  }
+
+  // cause and n1n2MsgDataUri are mandatory (TS 29.518 Table 6.1.6.2.30-1)
+  try {
+    const nlohmann::json json   = nlohmann::json::parse(body);
+    itti_msg->cause             = json.at("cause").get<std::string>();
+    itti_msg->n1n2_msg_data_uri = json.at("n1n2MsgDataUri").get<std::string>();
+  } catch (const std::exception& e) {
+    Logger::smf_api_server().warn("Invalid notification: %s", e.what());
+    response.write_head(http_status_code::BAD_REQUEST);
+    response.end();
+    return;
+  }
+
+  response.write_head(
+      m_smf_app->trigger_n1n2_failure_notification(itti_msg) ?
+          http_status_code::NO_CONTENT :
+          http_status_code::INTERNAL_SERVER_ERROR);
+  response.end();
 }
 
 //------------------------------------------------------------------------------

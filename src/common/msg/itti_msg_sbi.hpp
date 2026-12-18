@@ -232,6 +232,45 @@ class itti_sbi_n1n2_message_transfer_response_status : public itti_sbi_msg {
 };
 
 //-----------------------------------------------------------------------------
+// N1N2 transfer failure notification (TS 29.518 §5.2.2.3.2). seid and trxn_id
+// come from the callback URI: the body has no SUPI or PDU session ID.
+class itti_sbi_n1n2_message_transfer_failure_notification
+    : public itti_sbi_msg {
+ public:
+  itti_sbi_n1n2_message_transfer_failure_notification(
+      const task_id_t orig, const task_id_t dest)
+      : itti_sbi_msg(
+            N11_SESSION_N1N2_MESSAGE_TRANSFER_FAILURE_NOTIFICATION, orig, dest),
+        seid(0),
+        trxn_id(0),
+        cause(),
+        n1n2_msg_data_uri() {}
+  itti_sbi_n1n2_message_transfer_failure_notification(
+      const itti_sbi_n1n2_message_transfer_failure_notification& i)
+      : itti_sbi_msg(i),
+        seid(i.seid),
+        trxn_id(i.trxn_id),
+        cause(i.cause),
+        n1n2_msg_data_uri(i.n1n2_msg_data_uri) {}
+  itti_sbi_n1n2_message_transfer_failure_notification(
+      const itti_sbi_n1n2_message_transfer_failure_notification& i,
+      const task_id_t orig, const task_id_t dest)
+      : itti_sbi_msg(i, orig, dest),
+        seid(i.seid),
+        trxn_id(i.trxn_id),
+        cause(i.cause),
+        n1n2_msg_data_uri(i.n1n2_msg_data_uri) {}
+  const char* get_msg_name() {
+    return "N11_SESSION_N1N2_MESSAGE_TRANSFER_FAILURE_NOTIFICATION";
+  };
+
+  seid_t seid;        // SMF-local SEID of the paged session
+  uint64_t trxn_id;   // paging cycle that sent the N1N2 message transfer
+  std::string cause;  // e.g. UE_NOT_RESPONDING
+  std::string n1n2_msg_data_uri;
+};
+
+//-----------------------------------------------------------------------------
 class itti_sbi_release_sm_context_request : public itti_sbi_msg {
  public:
   itti_sbi_release_sm_context_request(
