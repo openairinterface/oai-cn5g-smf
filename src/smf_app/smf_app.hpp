@@ -36,6 +36,7 @@ namespace oai::app::smf {
 #define TASK_SMF_APP_TIMEOUT_NRF_DEREGISTRATION (5)
 #define TASK_SMF_APP_TIMEOUT_NRF_REGISTRATION (6)
 #define TASK_SMF_APP_TIMEOUT_NRF_NF_SUBSCRIBE_NOTIFY (7)
+#define TASK_SMF_APP_TIMEOUT_PAGING_N2_WAIT (8)
 
 // Table 10.3.2 @3GPP TS 24.501 V16.1.0 (2019-06)
 #define T3591_TIMER_VALUE_SEC 16
@@ -363,6 +364,31 @@ class smf_app {
    * @return void
    */
   void handle_itti_msg(itti_sbi_n1n2_message_transfer_response_status& snm);
+
+  /*
+   * Handle ITTI message from N11 (N1N2 transfer failure notification)
+   * @param [itti_sbi_n1n2_message_transfer_failure_notification&] m
+   * @return void
+   */
+  void handle_itti_msg(itti_sbi_n1n2_message_transfer_failure_notification& m);
+
+  /*
+   * Queue an N1N2 transfer failure notification to TASK_SMF_APP
+   * @param [std::shared_ptr<...>] msg: the notification
+   * @return bool: true if queued
+   */
+  bool trigger_n1n2_failure_notification(
+      std::shared_ptr<itti_sbi_n1n2_message_transfer_failure_notification> msg);
+
+  /*
+   * Return a paged session whose N1N2 transfer failed to a pageable state
+   * @param [const seid_t&] seid: SMF-local SEID of the PDU session
+   * @param [uint64_t] trxn_id: transaction ID of the failed paging cycle
+   * @param [const std::string&] reason: for the logs
+   * @return bool: true if the session was set back to DEACTIVATED
+   */
+  bool abandon_paging_n2_wait(
+      const seid_t& seid, uint64_t trxn_id, const std::string& reason);
 
   /*
    * Handle ITTI message from N11 (NFRegiser Response)
@@ -731,6 +757,16 @@ class smf_app {
    * @return void
    */
   void timer_t3592_timeout(timer_id_t timer_id, scid_t scid);
+
+  /*
+   * will be executed when the guard timer of a page expires
+   * (PAGING_N2_WAIT_GUARD_SECONDS): rolls the session back to DEACTIVATED if
+   * the page still waits for its N2 response
+   * @param [timer_id_t] timer_id
+   * @param [uint64_t] seid: SMF-local SEID of the PDU session
+   * @return void
+   */
+  void timer_paging_n2_wait_timeout(timer_id_t timer_id, uint64_t seid);
 
   /*
    * will be executed when NRF Heartbeat timer expires

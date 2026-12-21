@@ -69,6 +69,17 @@ class smf_http2_server {
       const oai::_3gpp::model::TerminationNotification& terminationNotification,
       const response& response);
 
+  /*
+   * Handles an N1N2 transfer failure notification (204 No Content)
+   * @param [const std::string&] seid: SEID from the callback URI
+   * @param [const std::string&] trxn_id: transaction ID from the callback URI
+   * @param [const std::string&] body: N1N2MsgTxfrFailureNotification (JSON)
+   * @param [const response&] response: HTTP/2 response
+   */
+  void n1n2_failure_notification_handler(
+      const std::string& seid, const std::string& trxn_id,
+      const std::string& body, const response& response);
+
   void stop();
 
  private:
