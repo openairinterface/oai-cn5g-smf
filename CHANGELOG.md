@@ -4,6 +4,8 @@
 
 ## Pre-release
 
+* Features
+  - Update the NGAP ASN.1 library to 3GPP TS 38.413 v18.11.0 (via oai-cn5g-common-src)
 * Fixes
   - Encode the optional IEs of PDU Session Modification Command with their IEI
   - Encode NAS IEs to their declared length (ENCODE_U8/U16/U32 macros)
